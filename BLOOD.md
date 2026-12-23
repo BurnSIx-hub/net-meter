@@ -10,7 +10,7 @@ C-вставок нет. Даже значок и шрифты вшивает
 
 Отчёты авторам отправлены 2026-12-23:
 [#353](https://github.com/anomalyco/blood/issues/353) окно консоли,
-[#356](https://github.com/anomalyco/blood/issues/356) `mut` и `CFn`,
+[#356](https://github.com/anomalyco/blood/issues/356) `mut` и `CFn` (исправлено в `dev`),
 [#357](https://github.com/anomalyco/blood/issues/357) подсказка `service_wiring`.
 
 ## Где упёрся
