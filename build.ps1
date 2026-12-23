@@ -28,6 +28,11 @@ function Invoke-Checked([string]$Folder, [string]$Program, [string[]]$Arguments)
     finally { Pop-Location }
 }
 
+# The version is written in two places; an update relies on them being equal.
+$inCode = [regex]::Match((Get-Content "$PSScriptRoot\app\settings.blood" -Raw), 'VERSION: str = "([\d.]+)"').Groups[1].Value
+$inPackage = [regex]::Match((Get-Content "$PSScriptRoot\app\package.blood" -Raw), 'version: "([\d.]+)"').Groups[1].Value
+if (-not $inCode -or $inCode -ne $inPackage) { throw "version mismatch: settings.blood '$inCode', package.blood '$inPackage'" }
+
 Invoke-Checked "$PSScriptRoot\app" 'blood' @('test')
 Invoke-Checked "$PSScriptRoot\app" 'blood' @('build', 'netmeter.main', '--release', '-o', "$build\NetMeter.exe")
 Invoke-Checked "$PSScriptRoot\packer" 'blood' @('build', 'packer.main', '-o', "$build\packer.exe")
@@ -46,4 +51,16 @@ Start-Process "$build\packed.exe" -ArgumentList '--samples', "`"$build`"" -Wait
 $problems = Get-Content "$build\tight.txt" -Raw -Encoding UTF8
 if ($problems) { throw "drawing check failed: $problems" }
 Copy-Item "$build\packed.exe" $Out -Force
+
+# Everything a release needs: the program, update.txt for the built-in updater and an archive with licences.
+$release = "$build\release"
+if (Test-Path $release) { Remove-Item $release -Recurse -Force }
+New-Item -ItemType Directory -Force "$release\NetMeter\licenses" | Out-Null
+Copy-Item "$build\packed.exe" "$release\NetMeter.exe"
+Copy-Item "$build\packed.exe" "$release\NetMeter\NetMeter.exe"
+Copy-Item "$PSScriptRoot\fonts\*-OFL.txt" "$release\NetMeter\licenses"
+$sum = (Get-FileHash "$release\NetMeter.exe" -Algorithm SHA256).Hash.ToLower()
+[IO.File]::WriteAllText("$release\update.txt", "version=$inCode`nsha256=$sum`n")
+Compress-Archive "$release\NetMeter" "$release\NetMeter-$inCode.zip"
+Write-Host "version $inCode, sha256 $sum"
 Write-Host "ready: $Out ($([math]::Round((Get-Item $Out).Length / 1MB, 2)) MB)"

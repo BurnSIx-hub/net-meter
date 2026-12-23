@@ -55,15 +55,30 @@ struct App {
     panel_k: f64
     hover: i32
     autostart: bool
+    fonts_open: bool
     /// что держит мышь: ползунок, шапка окна или сам индикатор
     held: i32
     grab_x: i32
     grab_y: i32
     panel_dirty: bool
     overlay_dirty: bool
+
+    /// строка обновления: UPDATE_…
+    update: i32
+    version: u32
+    /// процесс, который сейчас ходит в сеть; 0 — никто
+    helper: u64
+    /// проверка сама по расписанию: о неудаче незачем сообщать
+    quiet: bool
+    /// когда проверить снова
+    next_check: u64
 }
 
 const HELD_OVERLAY: i32 = 100
+const TIMER_SECOND: u64 = 1
+const TIMER_HELPER: u64 = 2
+const FIRST_CHECK_MS: u64 = 60_000
+const DAY_MS: u64 = 86_400_000
 
 /// Обработчик оконных сообщений. Состояния не держит: важное перекладывает в очередь,
 /// где его разберёт главный цикл.
@@ -208,6 +223,9 @@ fn refresh_panel(mut a: App) needs { Win, std.Unsafe } {
         tx: format_rate(a.tx_rate, a.s.bytes_unit),
         hover: a.hover,
         autostart: a.autostart,
+        fonts_open: a.fonts_open,
+        update: a.update,
+        version: a.version,
     }
     let (c, _) = draw_panel(mut a.book, v, a.panel_k)
     show_canvas(a.panel, c, a.panel_x, a.panel_y)
@@ -222,9 +240,11 @@ fn open_panel(mut a: App) needs { Win, std.Unsafe } {
     let m = my_screen(a)
     let room = (m.work_bottom - m.work_top).to_f64()
     // на маленьком экране окно ужимается, чтобы влезть целиком
-    a.panel_k = std.num.min(m.dpi.to_f64() / 96.0, (room - 24.0) / PANEL_H)
+    // (меряем по раскрытому, чтобы раздел шрифтов не менял масштаб)
+    a.panel_k = std.num.min(m.dpi.to_f64() / 96.0, (room - 24.0) / panel_height(true))
+    a.fonts_open = false
     let w = (PANEL_W * a.panel_k).to_i32()
-    let h = (PANEL_H * a.panel_k).to_i32()
+    let h = (panel_height(false) * a.panel_k).to_i32()
     a.panel_x = m.work_left + (m.work_right - m.work_left - w) / 2
     a.panel_y = m.work_top + (m.work_bottom - m.work_top - h) / 2
     a.hover = 0
@@ -258,6 +278,63 @@ fn changed(mut a: App) {
     a.overlay_dirty = true
 }
 
+/// Раскрывает и сворачивает шрифты; если окну не хватает места снизу, оно приподнимается.
+fn toggle_fonts(mut a: App) needs { Win, std.Unsafe } {
+    a.fonts_open = !a.fonts_open
+    if !a.fonts_open { return }
+    let m = screen_at(a.panel_x + 100, a.panel_y + 20)
+    let h = (panel_height(true) * a.panel_k).to_i32()
+    a.panel_y = std.num.max(std.num.min(a.panel_y, m.work_bottom - h - 8), m.work_top)
+}
+
+// --- обновление ---
+
+fn start_helper(mut a: App, load: bool) needs { Win, std.Unsafe } {
+    if a.helper != 0 { return }
+    a.helper = start_self(a.exe, if load { "--fetch-update" } else { "--check-update" })
+    a.update = if a.helper == 0 { UPDATE_NO_NETWORK } else if load { UPDATE_LOADING } else { UPDATE_CHECKING }
+    a.panel_dirty = true
+    if a.helper != 0 { let _ = Win.set_timer(a.control, TIMER_HELPER, 200, 0) }
+}
+
+/// Раз в день, если это не отключено; найденное только показывает, сам ничего не ставит.
+fn check_by_schedule(mut a: App) needs { Win, std.Unsafe } {
+    let now = Win.tick_count()
+    if !a.s.updates || now < a.next_check || a.helper != 0 || a.update == UPDATE_FOUND { return }
+    a.next_check = now + DAY_MS
+    a.quiet = true
+    start_helper(mut a, false)
+}
+
+/// Возвращает true, когда новая версия уже запущена и эта должна закрыться.
+fn on_helper(mut a: App) -> bool needs { Win, std.Unsafe, std.sys.Fs } {
+    if a.helper == 0 { return false }
+    let n = ask_helper(a.helper)
+    if !n.done { return false }
+    let _ = Win.close_handle(a.helper)
+    a.helper = 0
+    let _ = Win.kill_timer(a.control, TIMER_HELPER)
+    a.panel_dirty = true
+    a.update = n.state
+    if n.version != 0 { a.version = n.version }
+    if a.quiet && n.state != UPDATE_FOUND { a.update = UPDATE_IDLE }
+    if !n.ready { return false }
+
+    if !swap_files(a.exe) {
+        a.update = UPDATE_NO_ACCESS
+        return false
+    }
+    save_settings(a)
+    let next = start_self(a.exe, "--updated")
+    if next == 0 {
+        undo_swap(a.exe)
+        a.update = UPDATE_NO_ACCESS
+        return false
+    }
+    let _ = Win.close_handle(next)
+    true
+}
+
 fn press(mut a: App, id: i32) needs { Win, std.Unsafe, std.sys.Fs } {
     if id == HIT_CLOSE || id == HIT_DONE {
         close_panel(mut a)
@@ -266,6 +343,12 @@ fn press(mut a: App, id: i32) needs { Win, std.Unsafe, std.sys.Fs } {
     if id >= HIT_ANCHOR && id < HIT_ANCHOR + 9 { choose_anchor(mut a.s, id - HIT_ANCHOR) }
     if id >= HIT_FACE && id < HIT_FACE + FACE_COUNT { a.s.face = id - HIT_FACE }
     if id >= HIT_THEME && id < HIT_THEME + THEME_COUNT { a.s.theme = id - HIT_THEME }
+    if id == HIT_FONTS { toggle_fonts(mut a) }
+    if id == HIT_UPDATES { a.s.updates = !a.s.updates }
+    if id == HIT_UPDATE && update_button_shown(a.update) {
+        if a.update == UPDATE_FOUND { start_helper(mut a, true) } else { start_helper(mut a, false) }
+        a.quiet = false
+    }
     if id == HIT_OUTLINE { a.s.outline = !a.s.outline }
     if id == HIT_UNIT { a.s.show_unit = !a.s.show_unit }
     if id == HIT_MEGABITS { a.s.bytes_unit = false }
@@ -313,7 +396,7 @@ fn on_mouse(mut a: App, msg: Msg) needs { Win, std.Unsafe, std.sys.Fs } {
     let at = Point { x: msg.x, y: msg.y } // где мышь была в миг сообщения
 
     if msg.message == WM_LBUTTONDOWN {
-        let id = if on_panel { hit(mx, my) } else { HELD_OVERLAY }
+        let id = if on_panel { hit(mx, my, a.fonts_open) } else { HELD_OVERLAY }
         a.held = id
         if id == HELD_OVERLAY {
             a.grab_x = at.x - a.x
@@ -334,7 +417,7 @@ fn on_mouse(mut a: App, msg: Msg) needs { Win, std.Unsafe, std.sys.Fs } {
         if a.held != 0 {
             follow(mut a, at, mx)
         } else {
-            let now = if on_panel { hit(mx, my) } else { 0 }
+            let now = if on_panel { hit(mx, my, a.fonts_open) } else { 0 }
             if now != a.hover {
                 a.hover = now
                 a.panel_dirty = true
@@ -350,7 +433,7 @@ fn on_mouse(mut a: App, msg: Msg) needs { Win, std.Unsafe, std.sys.Fs } {
         let _ = Win.release_capture()
         if was == HELD_OVERLAY || is_slider(was) { save_settings(a) }
         // кнопка срабатывает, только если отпустили на ней же
-        if on_panel && was != 0 && was == hit(mx, my) && !is_slider(was) && was != HIT_HEADER {
+        if on_panel && was != 0 && was == hit(mx, my, a.fonts_open) && !is_slider(was) && was != HIT_HEADER {
             press(mut a, was)
             save_settings(a)
         }
@@ -411,10 +494,11 @@ fn tray_data(hwnd: u64, icon: u64) -> u64 needs { Win, std.Unsafe } {
     data
 }
 
-fn set_tip(data: u64, a: App) needs { Win, std.Unsafe } {
+fn set_tip(data: u64, a: App) needs { std.Unsafe } {
     let rx = format_amount(a.rx_total)
     let tx = format_amount(a.tx_total)
-    let tip = utf16("Скорость сети\nС запуска принято $rx\nотдано $tx")
+    let fresh = if a.update == UPDATE_FOUND { "\nВышла версия ${version_text(a.version)}" } else { "" }
+    let tip = utf16("Скорость сети\nС запуска принято $rx\nотдано $tx$fresh")
     let n = std.num.min(tip.len(), 127)
     for i in 0..n { poke16(data + 40 + i * 2, tip[i]) }
     poke16(data + 40 + n * 2, 0)
@@ -431,6 +515,7 @@ fn ask_menu(a: App) -> i32 needs { Win, std.Unsafe } {
     let menu = Win.create_popup_menu()
     item(menu, 1, "Настройки…")
     item(menu, 2, if a.hidden { "Показать" } else { "Спрятать" })
+    if a.update == UPDATE_FOUND { item(menu, 4, "Обновить до ${version_text(a.version)}") }
     let _ = Win.append_menu(menu, 0x800, 0, 0)
     item(menu, 3, "Закрыть")
     let at = Point { x: 0, y: 0 }
@@ -455,6 +540,11 @@ fn on_tray(mut a: App, event: u32) needs { Win, std.Unsafe, std.sys.Fs } {
             a.shown = ""
             refresh_overlay(mut a)
             let _ = Win.show_window(a.overlay, if a.hidden { 0 } else { 4 })
+        } else if choice == 4 {
+            // скачивание видно в настройках
+            open_panel(mut a)
+            a.quiet = false
+            start_helper(mut a, true)
         } else if choice == 3 {
             Win.post_quit_message(0)
         }
@@ -482,11 +572,29 @@ fn draw_samples(folder: str) needs { Win, std.Unsafe, std.sys.Fs } {
     let s = defaults()
     let scales: Vec<i32> = [100, 125, 150, 200]
     for scale in scales {
-        let v = PanelView { s, rx: "87,4", tx: "3,52", hover: 0, autostart: true }
-        let (c, bad) = draw_panel(mut book, v, scale.to_f64() / 100.0)
-        write_picture("$folder/panel-$scale.bmp", c)
-        drop_canvas(c)
-        tight.push(bad)
+        for state in 0..UPDATE_STATES * 2 {
+            // каждое состояние строки обновления — и со свёрнутыми шрифтами, и с раскрытыми
+            let open = state >= UPDATE_STATES
+            let v = PanelView {
+                s, rx: "87,4", tx: "3,52", hover: 0, autostart: true,
+                fonts_open: open, update: state % UPDATE_STATES, version: parse_version("255.255.255"),
+            }
+            let (c, bad) = draw_panel(mut book, v, scale.to_f64() / 100.0)
+            let name = if open { "open" } else { "closed" }
+            if state % UPDATE_STATES == 0 { write_picture("$folder/panel-$name-$scale.bmp", c) }
+            if state == UPDATE_FOUND { write_picture("$folder/panel-found-$scale.bmp", c) }
+            drop_canvas(c)
+            tight.push(bad)
+        }
+        for i in 0..FACE_COUNT {
+            // свёрнутый раздел показывает имя и образец любого шрифта
+            let other = s
+            other.face = i
+            let v = PanelView { s: other, rx: "87,4", tx: "3,52", hover: 0, autostart: true, fonts_open: false, update: 0, version: 0 }
+            let (c, bad) = draw_panel(mut book, v, scale.to_f64() / 100.0)
+            drop_canvas(c)
+            tight.push(bad)
+        }
     }
     let sheet = new_canvas(1260, 12 * 62)
     for y in 0..sheet.h {
@@ -548,6 +656,16 @@ fn run(args: Vec<str>) needs { Win, Callbacks, std.sys.Fs, std.Unsafe } {
         draw_samples(args[1])
         return
     }
+    if mode == "--check-update" { Win.exit_process(helper_check()) }
+    if mode == "--fetch-update" { Win.exit_process(helper_download(exe_path())) }
+    let updated = mode == "--updated"
+    if updated {
+        // прежняя версия ещё закрывается
+        for _ in 0..50i32 {
+            if running() == 0 { break }
+            Win.sleep(100)
+        }
+    }
     let other = running()
     if mode == "--exit" {
         if other != 0 { let _ = Win.post_message(other, WM_CLOSE, 0, 0) }
@@ -583,7 +701,10 @@ fn run(args: Vec<str>) needs { Win, Callbacks, std.sys.Fs, std.Unsafe } {
         panel: 0, shown: "", x: 0, y: 0, w: 0, h: 0,
         panel_x: 0, panel_y: 0, panel_k: 1.0, hover: 0, autostart: false,
         held: 0, grab_x: 0, grab_y: 0, panel_dirty: false, overlay_dirty: false,
+        fonts_open: false, update: if updated { UPDATE_INSTALLED } else { UPDATE_IDLE }, version: 0,
+        helper: 0, quiet: false, next_check: Win.tick_count() + FIRST_CHECK_MS,
     }
+    clean_old(a.exe)
 
     let tray = tray_data(a.control, small_icon)
     set_tip(tray, a)
@@ -594,20 +715,23 @@ fn run(args: Vec<str>) needs { Win, Callbacks, std.sys.Fs, std.Unsafe } {
 
     refresh_overlay(mut a)
     let _ = Win.show_window(a.overlay, 4) // показать, не активируя
-    let _ = Win.set_timer(a.control, 1, 1000, 0)
-    if first_run && mode != "--autostart" {
-        save_settings(a)
-        open_panel(mut a)
-    }
+    let _ = Win.set_timer(a.control, TIMER_SECOND, 1000, 0)
+    if first_run && mode != "--autostart" { save_settings(a) }
+    if updated || (first_run && mode != "--autostart") { open_panel(mut a) }
 
     let ticks: u64 = 0
     let msg = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }
     let peeked = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }
     while Win.get_message(mut msg, 0, 0, 0) > 0 {
         let m = msg.message
-        if m == WM_TIMER {
+        if m == WM_TIMER && msg.wparam == TIMER_HELPER {
+            if on_helper(mut a) { Win.post_quit_message(0) }
+        } else if m == WM_TIMER {
+            check_by_schedule(mut a)
             sample(mut a)
             ticks += 1
+            // прежняя версия к этому времени точно закрылась, её файл можно убрать
+            if ticks == 5 && a.helper == 0 { clean_old(a.exe) }
             a.overlay_dirty = true
             a.panel_dirty = a.panel != 0
             if !a.hidden {

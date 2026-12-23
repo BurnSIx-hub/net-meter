@@ -85,6 +85,23 @@ pub extern service Win {
     fn reg_delete(key: u64, name: u64) -> i32 = "RegDeleteValueW";
     fn reg_close(key: u64) -> i32 = "RegCloseKey";
 
+    fn http_open(agent: u64, access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen";
+    fn http_timeouts(session: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts";
+    fn http_connect(session: u64, host: u64, port: u32, reserved: u32) -> u64 = "WinHttpConnect";
+    fn http_request(connection: u64, verb: u64, path: u64, version: u64, referrer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest";
+    fn http_send(request: u64, headers: u64, headers_len: u32, body: u64, body_len: u32, total: u32, context: u64) -> i32 = "WinHttpSendRequest";
+    fn http_receive(request: u64, reserved: u64) -> i32 = "WinHttpReceiveResponse";
+    fn http_header(request: u64, what: u32, name: u64, buf: u64, len_cell: u64, index: u64) -> i32 = "WinHttpQueryHeaders";
+    fn http_read(request: u64, buf: u64, len: u32, got_cell: u64) -> i32 = "WinHttpReadData";
+    fn http_close(handle: u64) -> i32 = "WinHttpCloseHandle";
+
+    fn create_process(app: u64, command: u64, process_security: u64, thread_security: u64, inherit: i32, flags: u32, environment: u64, folder: u64, startup: u64, info: u64) -> i32 = "CreateProcessW";
+    fn exit_code(process: u64, code_cell: u64) -> i32 = "GetExitCodeProcess";
+    fn exit_process(code: u32) = "ExitProcess";
+    fn close_handle(handle: u64) -> i32 = "CloseHandle";
+    fn sleep(ms: u32) = "Sleep";
+    fn kill_timer(hwnd: u64, id: u64) -> i32 = "KillTimer";
+
     fn get_if_table(cell: u64) -> u32 = "GetIfTable2";
     fn free_mib_table(table: u64) = "FreeMibTable";
 

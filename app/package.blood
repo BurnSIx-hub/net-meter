@@ -1,6 +1,6 @@
 Package {
     name: "netmeter"
-    version: "1.0.0"
+    version: "1.1.0"
     entry: "netmeter.main"
     ffi: Ffi {
         symbols: [
@@ -18,10 +18,13 @@ Package {
             "CreateIconIndirect", "DestroyIcon", "Shell_NotifyIconW", "CreateCompatibleDC", "DeleteDC",
             "SelectObject", "DeleteObject", "CreateDIBSection", "CreateBitmap", "CreateFontW",
             "TextOutW", "GetTextExtentPoint32W", "GetTextFaceW", "SetTextColor", "SetBkMode", "SetTextAlign",
-            "GdiFlush", "netmeter_wndproc",
+            "GdiFlush", "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSendRequest", "WinHttpReceiveResponse",
+            "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle", "WinHttpSetTimeouts",
+            "CreateProcessW", "GetExitCodeProcess", "ExitProcess", "CloseHandle", "Sleep", "KillTimer",
+            "netmeter_wndproc",
         ]
         windows: Link {
-            libs: ["user32", "gdi32", "shell32", "advapi32", "shcore", "iphlpapi"]
+            libs: ["user32", "gdi32", "shell32", "advapi32", "shcore", "iphlpapi", "winhttp"]
         }
     }
 }

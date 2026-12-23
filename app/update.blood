@@ -1,0 +1,270 @@
+// Обновление. В сеть ходит отдельный запуск этой же программы, чтобы индикатор не замирал,
+// а ответ возвращает кодом завершения. Файл выпуска проверяется по SHA-256 из update.txt.
+namespace netmeter
+
+const HOST: str = "github.com"
+const PROJECT: str = "/BurnSIx-hub/net-meter/releases"
+
+// что показывает строка обновления в настройках
+pub const UPDATE_IDLE: i32 = 0
+pub const UPDATE_CHECKING: i32 = 1
+pub const UPDATE_LATEST: i32 = 2
+pub const UPDATE_FOUND: i32 = 3
+pub const UPDATE_LOADING: i32 = 4
+pub const UPDATE_NO_NETWORK: i32 = 5
+pub const UPDATE_NO_ACCESS: i32 = 6
+pub const UPDATE_INSTALLED: i32 = 7
+pub const UPDATE_STATES: i32 = 8
+
+// коды завершения помощника; 259 занято: так Windows обозначает «ещё работает»
+const CODE_LATEST: u32 = 10
+const CODE_NO_NETWORK: u32 = 11
+const CODE_NO_ACCESS: u32 = 12
+const CODE_READY: u32 = 13
+const CODE_FOUND: u32 = 0x1000_0000
+const STILL_ACTIVE: u32 = 259
+
+const BIGGEST_FILE: u64 = 64_000_000
+
+/// «1.12.3» → одно число, которое можно сравнивать; 0 — не разобрать.
+pub fn parse_version(text: str) -> u32 {
+    let parts = text.trim().split(".")
+    if parts.len() != 3 { return 0 }
+    let out: u32 = 0
+    for part in parts {
+        let n: i64 = try { std.text.parse_i64(part)? } catch {
+            std.Malformed { .. } => { return 0 }
+            std.Overflow { .. } => { return 0 }
+        }
+        if n < 0 || n > 255 { return 0 }
+        out = (out << 8) | n.to_u32()
+    }
+    out
+}
+
+pub fn version_text(v: u32) -> str { "${(v >> 16) & 255}.${(v >> 8) & 255}.${v & 255}" }
+
+struct Offer {
+    version: u32
+    sha256: str
+}
+
+/// Разбирает update.txt из выпуска: «version=1.2.0» и «sha256=…».
+fn parse_offer(text: str) -> Offer {
+    let out = Offer { version: 0, sha256: "" }
+    for raw in text.split("\n") {
+        let parts = raw.trim().split("=")
+        if parts.len() != 2 { continue }
+        if parts[0] == "version" { out.version = parse_version(parts[1]) }
+        if parts[0] == "sha256" { out.sha256 = parts[1].trim().clone() }
+    }
+    if out.sha256.len() != 64 { out.version = 0 }
+    out
+}
+
+fn hex(bytes: [u8]) -> str {
+    let digits: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    let out: str = ""
+    for b in bytes {
+        out.push(digits[(b >> 4).to_u64()])
+        out.push(digits[(b & 15).to_u64()])
+    }
+    move out
+}
+
+/// Скачивает по https; пустой ответ — не получилось. Переадресации Windows проходит сама.
+fn download(path: str) -> Vec<u8> needs { Win, std.Unsafe } {
+    let out: Vec<u8> = []
+    let agent = wide("NetMeter")
+    let host = wide(HOST)
+    let verb = wide("GET")
+    let where_to = wide(path)
+    let session = Win.http_open(agent, 4, 0, 0, 0) // 4 — прокси, как в настройках Windows
+    let _ = Win.http_timeouts(session, 10_000, 10_000, 10_000, 30_000)
+    let connection = Win.http_connect(session, host, 443, 0)
+    let request = Win.http_request(connection, verb, where_to, 0, 0, 0, 0x0080_0000) // только https
+    let cell = alloc(8)
+    let good = false
+    if request != 0 && Win.http_send(request, 0, 0, 0, 0, 0, 0) != 0 && Win.http_receive(request, 0) != 0 {
+        poke32(cell + 4, 4)
+        if Win.http_header(request, 0x2000_0013, 0, cell, cell + 4, 0) != 0 && peek32(cell) == 200 {
+            good = true
+            let room: u32 = 65536
+            let buf = alloc(room.to_u64())
+            while true {
+                if Win.http_read(request, buf, room, cell) == 0 {
+                    good = false
+                    break
+                }
+                let got: u64 = peek32(cell).to_u64()
+                if got == 0 { break }
+                for i in 0..got { out.push(peek8(buf + i)) }
+                if out.len() > BIGGEST_FILE {
+                    good = false
+                    break
+                }
+            }
+            release(buf)
+        }
+    }
+    release(cell)
+    let handles: Vec<u64> = [request, connection, session]
+    for h in handles { if h != 0 { let _ = Win.http_close(h) } }
+    let texts: Vec<u64> = [agent, host, verb, where_to]
+    for t in texts { release(t) }
+    if !good { out = [] }
+    move out
+}
+
+fn latest_offer() -> Offer needs { Win, std.Unsafe } {
+    let bytes = download("$PROJECT/latest/download/update.txt")
+    let text = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "" }
+    parse_offer(text)
+}
+
+pub fn new_file(exe: str) -> str { "$exe.new" }
+pub fn old_file(exe: str) -> str { "$exe.old" }
+
+/// Помощник «посмотреть»: код завершения говорит, есть ли версия новее.
+pub fn helper_check() -> u32 needs { Win, std.Unsafe } {
+    let offer = latest_offer()
+    if offer.version == 0 { return CODE_NO_NETWORK }
+    if offer.version > parse_version(VERSION) { CODE_FOUND | offer.version } else { CODE_LATEST }
+}
+
+/// Помощник «скачать»: кладёт проверенный файл рядом с программой.
+pub fn helper_download(exe: str) -> u32 needs { Win, std.Unsafe, std.sys.Fs } {
+    let offer = latest_offer()
+    if offer.version == 0 { return CODE_NO_NETWORK }
+    if offer.version <= parse_version(VERSION) { return CODE_LATEST }
+    let version = version_text(offer.version)
+    let bytes = download("$PROJECT/download/v$version/NetMeter.exe")
+    let sum = std.crypto.sha256(bytes[0..bytes.len()])
+    if hex(sum[0..32]) != offer.sha256 { return CODE_NO_NETWORK } // не докачалось или подменено
+    try { std.sys.Fs.write(new_file(exe), bytes)? } catch { std.sys.IoError { .. } => { return CODE_NO_ACCESS } }
+    CODE_READY
+}
+
+/// Запускает эту же программу с другим поручением; возвращает её процесс или 0.
+pub fn start_self(exe: str, job: str) -> u64 needs { Win, std.Unsafe } {
+    let app = wide(exe)
+    let command = wide("\"$exe\" $job")
+    let startup = alloc(104)
+    poke32(startup, 104)
+    poke32(startup + 60, 0x80) // не показывать «песочные часы» у курсора
+    let info = alloc(24)
+    let started = Win.create_process(app, command, 0, 0, 0, 0, 0, 0, startup, info) != 0
+    let process = if started { peek64(info) } else { 0 }
+    if started { let _ = Win.close_handle(peek64(info + 8)) }
+    release(info)
+    release(startup)
+    release(command)
+    release(app)
+    process
+}
+
+pub struct News {
+    done: bool
+    state: i32
+    version: u32
+    /// файл скачан и проверен, можно ставить
+    ready: bool
+}
+
+fn news(state: i32) -> News { News { done: true, state, version: 0, ready: false } }
+
+fn read_code(code: u32) -> News {
+    if code == STILL_ACTIVE { return News { done: false, state: 0, version: 0, ready: false } }
+    if code == CODE_LATEST { return news(UPDATE_LATEST) }
+    if code == CODE_NO_ACCESS { return news(UPDATE_NO_ACCESS) }
+    if code == CODE_READY { return News { done: true, state: UPDATE_LOADING, version: 0, ready: true } }
+    if (code & 0xF000_0000) == CODE_FOUND { return News { done: true, state: UPDATE_FOUND, version: code & 0x00FF_FFFF, ready: false } }
+    news(UPDATE_NO_NETWORK)
+}
+
+/// Чем занят помощник.
+pub fn ask_helper(process: u64) -> News needs { Win, std.Unsafe } {
+    let cell = alloc(8)
+    let failed = Win.exit_code(process, cell) == 0
+    let code = peek32(cell)
+    release(cell)
+    if failed { news(UPDATE_NO_NETWORK) } else { read_code(code) }
+}
+
+/// Меняет файл программы на скачанный. Работающий .exe Windows удалить не даёт, а переименовать — даёт.
+pub fn swap_files(exe: str) -> bool needs { std.sys.Fs } {
+    let old = old_file(exe)
+    try { std.sys.Fs.remove(old)? } catch { std.sys.IoError { .. } => () }
+    try { std.sys.Fs.rename(exe, old)? } catch { std.sys.IoError { .. } => { return false } }
+    let placed = try {
+        std.sys.Fs.rename(new_file(exe), exe)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !placed {
+        // вернуть всё как было: без программы на своём месте остаться нельзя
+        try { std.sys.Fs.rename(old, exe)? } catch { std.sys.IoError { .. } => () }
+    }
+    placed
+}
+
+pub fn undo_swap(exe: str) needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.rename(exe, new_file(exe))?
+        std.sys.Fs.rename(old_file(exe), exe)?
+    } catch { std.sys.IoError { .. } => () }
+}
+
+pub fn clean_old(exe: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(old_file(exe))? } catch { std.sys.IoError { .. } => () }
+    try { std.sys.Fs.remove(new_file(exe))? } catch { std.sys.IoError { .. } => () }
+}
+
+test "versions compare as numbers, not as text" {
+    assert parse_version("1.10.0") > parse_version("1.9.9")
+    assert parse_version("2.0.0") > parse_version("1.255.255")
+    assert version_text(parse_version("1.12.3")) == "1.12.3"
+    assert parse_version(" 1.1.0\r") == parse_version("1.1.0")
+    assert parse_version(VERSION) > 0
+    assert parse_version("1.2") == 0 && parse_version("1.x.0") == 0 && parse_version("1.300.0") == 0 && parse_version("") == 0
+}
+
+test "an incomplete offer is refused" {
+    let sum = "ab".repeat(32)
+    let good = parse_offer("version=1.2.0\r\nsha256=$sum\r\n")
+    assert good.version == parse_version("1.2.0") && good.sha256 == sum
+    assert parse_offer("version=1.2.0\nsha256=abc").version == 0
+    assert parse_offer("<html>404</html>").version == 0
+    assert parse_offer("").version == 0
+}
+
+test "helper codes read back" {
+    assert !read_code(259).done
+    let found = read_code(CODE_FOUND | parse_version("1.2.3"))
+    assert found.state == UPDATE_FOUND && version_text(found.version) == "1.2.3" && !found.ready
+    assert read_code(CODE_READY).ready
+    assert read_code(CODE_LATEST).state == UPDATE_LATEST
+    assert read_code(CODE_NO_ACCESS).state == UPDATE_NO_ACCESS
+    assert read_code(0xC000_0005).state == UPDATE_NO_NETWORK
+    assert read_code(101).state == UPDATE_NO_NETWORK
+}
+
+test "checksum matches the published test value" {
+    let text: Vec<u8> = [97, 98, 99]
+    let sum = std.crypto.sha256(text[0..3])
+    assert hex(sum[0..32]) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "a failed swap puts the program back" {
+    let exe = "/app.exe"
+    provide { std.sys.MemFs } {
+        std.sys.write_text(exe, "old")?
+        assert !swap_files(exe)
+        assert std.sys.Fs.read_text(exe)? == "old"
+        std.sys.write_text(new_file(exe), "new")?
+        assert swap_files(exe)
+        assert std.sys.Fs.read_text(exe)? == "new"
+        assert std.sys.Fs.read_text(old_file(exe))? == "old"
+        clean_old(exe)
+        assert !std.sys.Fs.exists(old_file(exe))?
+    }
+}

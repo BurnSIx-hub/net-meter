@@ -22,7 +22,12 @@ pub struct Settings {
     /// левый верхний угол выбранного монитора
     mon_x: i32
     mon_y: i32
+    /// раз в день смотреть, не вышла ли новая версия
+    updates: bool
 }
+
+/// Номер версии; тот же должен стоять в package.blood — это сверяет build.ps1.
+pub const VERSION: str = "1.1.0"
 
 pub const MARGIN: i32 = 6
 pub const DIGITS_MAX: i32 = 90
@@ -33,7 +38,7 @@ pub fn defaults() -> Settings {
     Settings {
         plate: 65, digits: 0, size: 100, face: 0, theme: 0,
         outline: true, show_unit: true, bytes_unit: false,
-        anchor: 2, dx: MARGIN, dy: MARGIN, mon_x: 0, mon_y: 0,
+        anchor: 2, dx: MARGIN, dy: MARGIN, mon_x: 0, mon_y: 0, updates: true,
     }
 }
 
@@ -41,8 +46,9 @@ pub fn settings_text(s: Settings) -> str {
     let outline = if s.outline { 1 } else { 0i32 }
     let unit = if s.show_unit { 1 } else { 0i32 }
     let bytes = if s.bytes_unit { 1 } else { 0i32 }
+    let updates = if s.updates { 1 } else { 0i32 }
     let look = "plate=${s.plate}\ndigits=${s.digits}\nsize=${s.size}\nface=${s.face}\ntheme=${s.theme}\n"
-    let flags = "outline=$outline\nunit=$unit\nbytes=$bytes\n"
+    let flags = "outline=$outline\nunit=$unit\nbytes=$bytes\nupdates=$updates\n"
     let place = "anchor=${s.anchor}\ndx=${s.dx}\ndy=${s.dy}\nmon_x=${s.mon_x}\nmon_y=${s.mon_y}\n"
     "$look$flags$place"
 }
@@ -67,6 +73,7 @@ pub fn parse_settings(text: str) -> Settings {
             "outline" => { s.outline = v != 0 }
             "unit" => { s.show_unit = v != 0 }
             "bytes" => { s.bytes_unit = v != 0 }
+            "updates" => { s.updates = v != 0 }
             "anchor" => { s.anchor = std.num.clamp(v, 0, 8) }
             "dx" => { s.dx = v }
             "dy" => { s.dy = v }
@@ -231,6 +238,7 @@ test "settings survive a round trip" {
     s.dx = -44
     s.dy = 12
     s.mon_x = -1920
+    s.updates = false
     let text = settings_text(s)
     let back = parse_settings(text)
     assert settings_text(back) == text

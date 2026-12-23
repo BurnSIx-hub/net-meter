@@ -3,7 +3,13 @@
 namespace netmeter
 
 pub const PANEL_W: f64 = 440.0
-pub const PANEL_H: f64 = 712.0
+const CLOSED_H: f64 = 662.0
+/// На сколько окно вырастает, когда раздел со шрифтами раскрыт.
+const FONTS_H: f64 = 164.0
+
+pub fn panel_height(fonts_open: bool) -> f64 {
+    if fonts_open { CLOSED_H + FONTS_H } else { CLOSED_H }
+}
 
 pub const HIT_NONE: i32 = 0
 pub const HIT_CLOSE: i32 = 1
@@ -17,10 +23,13 @@ pub const HIT_THEME: i32 = 50
 pub const HIT_OUTLINE: i32 = 60
 pub const HIT_UNIT: i32 = 61
 pub const HIT_AUTOSTART: i32 = 62
+pub const HIT_UPDATES: i32 = 63
 pub const HIT_MEGABITS: i32 = 70
 pub const HIT_MEGABYTES: i32 = 71
 pub const HIT_RESET: i32 = 80
 pub const HIT_DONE: i32 = 81
+pub const HIT_UPDATE: i32 = 82
+pub const HIT_FONTS: i32 = 90
 
 const INK: u32 = 0x00EE_F2F8
 const SOFT: u32 = 0x0099_A5B8
@@ -42,8 +51,8 @@ pub struct Zone {
     h: f64
 }
 
-/// Всё, на что можно нажать.
-pub fn zones() -> Vec<Zone> {
+/// Всё, на что можно нажать; раскрытый раздел шрифтов сдвигает то, что ниже.
+pub fn zones(open: bool) -> Vec<Zone> {
     let out: Vec<Zone> = []
     out.push(Zone { id: HIT_CLOSE, x: PANEL_W - 46.0, y: 9.0, w: 32.0, h: 32.0 })
     out.push(Zone { id: HIT_HEADER, x: 0.0, y: 0.0, w: PANEL_W - 50.0, h: 50.0 })
@@ -55,33 +64,39 @@ pub fn zones() -> Vec<Zone> {
     for i in 0..3i32 {
         out.push(Zone { id: HIT_PLATE + i, x: TRACK_X - 8.0, y: 252.0 + i.to_f64() * 32.0, w: TRACK_W + 16.0, h: 30.0 })
     }
-    for i in 0..FACE_COUNT {
-        let col = (i % 4).to_f64()
-        let row = (i / 4).to_f64()
-        out.push(Zone { id: HIT_FACE + i, x: LEFT + col * 101.0, y: 382.0 + row * 52.0, w: 97.0, h: 48.0 })
+    out.push(Zone { id: HIT_FONTS, x: LEFT, y: 356.0, w: 400.0, h: 42.0 })
+    if open {
+        for i in 0..FACE_COUNT {
+            let col = (i % 4).to_f64()
+            let row = (i / 4).to_f64()
+            out.push(Zone { id: HIT_FACE + i, x: LEFT + 6.0 + col * 98.0, y: 402.0 + row * 51.0, w: 94.0, h: 47.0 })
+        }
     }
+    let down: f64 = if open { FONTS_H } else { 0.0 }
     for i in 0..THEME_COUNT {
-        out.push(Zone { id: HIT_THEME + i, x: 112.0 + i.to_f64() * 51.5, y: 548.0, w: 47.0, h: 26.0 })
+        out.push(Zone { id: HIT_THEME + i, x: 112.0 + i.to_f64() * 51.5, y: 412.0 + down, w: 47.0, h: 26.0 })
     }
-    out.push(Zone { id: HIT_MEGABITS, x: LEFT, y: 588.0, w: 92.0, h: 28.0 })
-    out.push(Zone { id: HIT_MEGABYTES, x: LEFT + 92.0, y: 588.0, w: 92.0, h: 28.0 })
-    out.push(Zone { id: HIT_UNIT, x: 226.0, y: 588.0, w: 194.0, h: 28.0 })
-    out.push(Zone { id: HIT_OUTLINE, x: LEFT, y: 624.0, w: 184.0, h: 28.0 })
-    out.push(Zone { id: HIT_AUTOSTART, x: 226.0, y: 624.0, w: 194.0, h: 28.0 })
-    out.push(Zone { id: HIT_RESET, x: 10.0, y: 666.0, w: 152.0, h: 32.0 })
-    out.push(Zone { id: HIT_DONE, x: 300.0, y: 666.0, w: 120.0, h: 32.0 })
+    out.push(Zone { id: HIT_MEGABITS, x: LEFT, y: 454.0 + down, w: 92.0, h: 28.0 })
+    out.push(Zone { id: HIT_MEGABYTES, x: LEFT + 92.0, y: 454.0 + down, w: 92.0, h: 28.0 })
+    out.push(Zone { id: HIT_UNIT, x: 226.0, y: 454.0 + down, w: 194.0, h: 28.0 })
+    out.push(Zone { id: HIT_OUTLINE, x: LEFT, y: 490.0 + down, w: 184.0, h: 28.0 })
+    out.push(Zone { id: HIT_AUTOSTART, x: 226.0, y: 490.0 + down, w: 194.0, h: 28.0 })
+    out.push(Zone { id: HIT_UPDATES, x: LEFT, y: 526.0 + down, w: 260.0, h: 28.0 })
+    out.push(Zone { id: HIT_UPDATE, x: 306.0, y: 568.0 + down, w: 106.0, h: 28.0 })
+    out.push(Zone { id: HIT_RESET, x: 10.0, y: 616.0 + down, w: 152.0, h: 32.0 })
+    out.push(Zone { id: HIT_DONE, x: 300.0, y: 616.0 + down, w: 120.0, h: 32.0 })
     move out
 }
 
-pub fn hit(x: f64, y: f64) -> i32 {
-    for z in zones() {
+pub fn hit(x: f64, y: f64, open: bool) -> i32 {
+    for z in zones(open) {
         if x >= z.x && y >= z.y && x < z.x + z.w && y < z.y + z.h { return z.id }
     }
     HIT_NONE
 }
 
-fn zone(id: i32) -> Zone {
-    for z in zones() { if z.id == id { return z } }
+fn zone(id: i32, open: bool) -> Zone {
+    for z in zones(open) { if z.id == id { return z } }
     Zone { id: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
 }
 
@@ -107,6 +122,10 @@ pub struct PanelView {
     tx: str
     hover: i32
     autostart: bool
+    fonts_open: bool
+    /// UPDATE_… и номер найденной версии
+    update: i32
+    version: u32
 }
 
 /// Сюда попадают подписи, которым не хватило места: проверка перед выпуском требует пустой список.
@@ -177,7 +196,7 @@ fn draw_place(mut p: Pen, v: PanelView) needs { Win, std.Unsafe } {
     card(p, screen, 8.0, CARD, 1.0)
     frame(p, screen, 8.0, 1.5, 0x004A_5870, 1.0)
     for i in 0..9i32 {
-        let z = zone(HIT_ANCHOR + i)
+        let z = zone(HIT_ANCHOR + i, v.fonts_open)
         let on = v.s.anchor == i
         let hot = v.hover == z.id
         let w: f64 = if on { 26.0 } else { 14.0 }
@@ -194,7 +213,7 @@ fn draw_place(mut p: Pen, v: PanelView) needs { Win, std.Unsafe } {
 
 fn draw_slider(mut p: Pen, v: PanelView, id: i32, name: str, value: i32) needs { Win, std.Unsafe } {
     let k = p.k
-    let z = zone(id)
+    let z = zone(id, v.fonts_open)
     let mid = z.y + z.h / 2.0
     let normal = p.normal
     label(mut p, normal, LEFT, mid + 5.0, 148.0, name, INK)
@@ -208,27 +227,87 @@ fn draw_slider(mut p: Pen, v: PanelView, id: i32, name: str, value: i32) needs {
     label(mut p, normal, 382.0, mid + 5.0, 46.0, "$value %", INK)
 }
 
+/// Раздел «Шрифт»: свёрнутый показывает только выбранный, стрелка раскрывает все.
 fn draw_faces(mut p: Pen, mut book: FontBook, v: PanelView) needs { Win, std.Unsafe } {
+    let k = p.k
     let small = p.small
-    label(mut p, small, LEFT, 370.0, 200.0, "Шрифт", SOFT)
+    let normal = p.normal
+    let head = zone(HIT_FONTS, v.fonts_open)
+    let mid = head.y + head.h / 2.0
+    let all = Zone { id: 0, x: head.x, y: head.y, w: head.w, h: if v.fonts_open { head.h + FONTS_H - 4.0 } else { head.h } }
+    card(p, all, 10.0, CARD, 1.0)
+    if v.hover == HIT_FONTS { card(p, head, 10.0, CARD_HOT, 1.0) }
+    label(mut p, normal, head.x + 12.0, mid + 5.0, 90.0, "Шрифт", INK)
+
+    let chosen = face(v.s.face)
+    let cut = digit_font(mut book, v.s.face, 12.0 * k)
+    let sample = "28,5".replace(",", chosen.point)
+    let sample_w = text_width(cut.font, sample).to_f64() / k
+    let name_w = text_width(normal, chosen.label).to_f64() / k
+    let right = head.x + head.w - 40.0
+    label(mut p, normal, right - name_w, mid + 5.0, 120.0, chosen.label, SOFT)
+    label(mut p, cut.font, right - name_w - 14.0 - sample_w, mid + 6.0, 110.0, sample, INK)
+
+    // стрелка: вниз — раскрыть, вверх — свернуть
+    let cx = head.x + head.w - 20.0
+    let bend: f64 = if v.fonts_open { -2.5 } else { 2.5 }
+    line(p.c, (cx - 5.0) * k, (mid - bend) * k, cx * k, (mid + bend) * k, 1.8 * k, INK, 1.0)
+    line(p.c, cx * k, (mid + bend) * k, (cx + 5.0) * k, (mid - bend) * k, 1.8 * k, INK, 1.0)
+    if !v.fonts_open { return }
+
     for i in 0..FACE_COUNT {
-        let z = zone(HIT_FACE + i)
+        let z = zone(HIT_FACE + i, true)
         let f = face(i)
-        card(p, z, 8.0, if v.hover == z.id { CARD_HOT } else { CARD }, 1.0)
-        if v.s.face == i { frame(p, z, 8.0, 2.0, ACCENT, 1.0) }
-        let font = digit_font(mut book, i, 12.0 * p.k).font
-        let sample = "28,5".replace(",", f.point)
-        centered(mut p, font, z, z.y + 23.0, sample, INK)
-        centered(mut p, small, z, z.y + 40.0, f.label, SOFT)
+        let on = v.s.face == i
+        if on || v.hover == z.id { card(p, z, 8.0, CARD_HOT, 1.0) }
+        if on { frame(p, z, 8.0, 2.0, ACCENT, 1.0) }
+        let font = digit_font(mut book, i, 12.0 * k).font
+        let text = "28,5".replace(",", f.point)
+        centered(mut p, font, z, z.y + 22.0, text, if on { INK } else { 0x00C6_CEDA })
+        centered(mut p, small, z, z.y + 39.0, f.label, SOFT)
     }
+}
+
+fn update_words(v: PanelView) -> (str, str) {
+    let found = version_text(v.version)
+    match v.update {
+        UPDATE_CHECKING => ("Ищу обновление…", ""),
+        UPDATE_LATEST => ("Версия $VERSION — последняя", "Проверить"),
+        UPDATE_FOUND => ("Вышла версия $found", "Обновить"),
+        UPDATE_LOADING => ("Скачиваю обновление…", ""),
+        UPDATE_NO_NETWORK => ("Не вышло связаться с GitHub", "Повторить"),
+        UPDATE_NO_ACCESS => ("Нет доступа к папке программы", "Повторить"),
+        UPDATE_INSTALLED => ("Обновлено до версии $VERSION", "Проверить"),
+        _ => ("Версия $VERSION", "Проверить"),
+    }
+}
+
+/// Есть ли сейчас в строке обновления кнопка.
+pub fn update_button_shown(state: i32) -> bool { state != UPDATE_CHECKING && state != UPDATE_LOADING }
+
+fn draw_update(mut p: Pen, v: PanelView) needs { Win, std.Unsafe } {
+    let button = zone(HIT_UPDATE, v.fonts_open)
+    let row = Zone { id: 0, x: LEFT, y: button.y - 6.0, w: 400.0, h: button.h + 12.0 }
+    card(p, row, 10.0, CARD, 1.0)
+    let fresh = v.update == UPDATE_FOUND
+    if fresh { frame(p, row, 10.0, 1.5, ACCENT, 0.8) }
+    let (words, action): (str, str) = update_words(v)
+    let normal = p.normal
+    label(mut p, normal, LEFT + 12.0, button.y + 19.0, 262.0, words, INK)
+    if !update_button_shown(v.update) { return }
+    let hot = v.hover == HIT_UPDATE
+    let back = if fresh { if hot { 0x008C_F0A4 } else { ACCENT } } else if hot { 0x0046_546C } else { 0x0036_4258 }
+    card(p, button, 8.0, back, 1.0)
+    centered(mut p, normal, button, button.y + 19.0, action, if fresh { BACK } else { INK })
 }
 
 fn draw_themes(mut p: Pen, v: PanelView) needs { Win, std.Unsafe } {
     let k = p.k
     let normal = p.normal
-    label(mut p, normal, LEFT, 566.0, 88.0, "Цвета", INK)
+    let first = zone(HIT_THEME, v.fonts_open)
+    label(mut p, normal, LEFT, first.y + 18.0, 88.0, "Цвета", INK)
     for i in 0..THEME_COUNT {
-        let z = zone(HIT_THEME + i)
+        let z = zone(HIT_THEME + i, v.fonts_open)
         let t = theme(i)
         card(p, z, 8.0, if v.hover == z.id { CARD_HOT } else { CARD }, 1.0)
         if v.s.theme == i { frame(p, z, 8.0, 2.0, ACCENT, 1.0) }
@@ -240,7 +319,7 @@ fn draw_themes(mut p: Pen, v: PanelView) needs { Win, std.Unsafe } {
 
 fn draw_switch(mut p: Pen, v: PanelView, id: i32, on: bool, name: str) needs { Win, std.Unsafe } {
     let k = p.k
-    let z = zone(id)
+    let z = zone(id, v.fonts_open)
     let y = z.y + 5.0
     let track = if on { ACCENT } else if v.hover == id { 0x0046_546C } else { 0x0036_4258 }
     fill_box(p.c, z.x * k, y * k, 32.0 * k, 18.0 * k, 9.0 * k, track, 1.0)
@@ -251,7 +330,7 @@ fn draw_switch(mut p: Pen, v: PanelView, id: i32, on: bool, name: str) needs { W
 }
 
 fn draw_choice(mut p: Pen, v: PanelView, id: i32, on: bool, name: str) needs { Win, std.Unsafe } {
-    let z = zone(id)
+    let z = zone(id, v.fonts_open)
     if on { card(p, z, 8.0, ACCENT, 1.0) } else if v.hover == id { card(p, z, 8.0, CARD_HOT, 1.0) }
     let normal = p.normal
     centered(mut p, normal, z, z.y + 19.0, name, if on { BACK } else { INK })
@@ -259,7 +338,8 @@ fn draw_choice(mut p: Pen, v: PanelView, id: i32, on: bool, name: str) needs { W
 
 /// Рисует всё окно. Второе значение — подписи, не влезшие в своё место.
 pub fn draw_panel(mut book: FontBook, v: PanelView, k: f64) -> (Canvas, str) needs { Win, std.Unsafe } {
-    let c = new_canvas((PANEL_W * k).to_i32(), (PANEL_H * k).to_i32())
+    let height = panel_height(v.fonts_open)
+    let c = new_canvas((PANEL_W * k).to_i32(), (height * k).to_i32())
     let p = Pen {
         c: move c,
         k,
@@ -268,14 +348,14 @@ pub fn draw_panel(mut book: FontBook, v: PanelView, k: f64) -> (Canvas, str) nee
         title: make_font("Segoe UI Semibold", 600, 17.0 * k),
         tight: "",
     }
-    let all = Zone { id: 0, x: 0.0, y: 0.0, w: PANEL_W, h: PANEL_H }
+    let all = Zone { id: 0, x: 0.0, y: 0.0, w: PANEL_W, h: height }
     card(p, all, 14.0, BACK, 1.0)
     frame(p, all, 14.0, 1.0, 0x00FF_FFFF, 0.14)
 
     draw_icon(p.c, (LEFT * k).to_i32(), (13.0 * k).to_i32(), (26.0 * k).to_i32())
     let title = p.title
     label(mut p, title, 56.0, 32.0, 300.0, "Скорость сети", INK)
-    let close = zone(HIT_CLOSE)
+    let close = zone(HIT_CLOSE, v.fonts_open)
     if v.hover == HIT_CLOSE { card(p, close, 8.0, CARD_HOT, 1.0) }
     let mx = (close.x + 16.0) * k
     let my = (close.y + 16.0) * k
@@ -290,18 +370,21 @@ pub fn draw_panel(mut book: FontBook, v: PanelView, k: f64) -> (Canvas, str) nee
     draw_faces(mut p, mut book, v)
     draw_themes(mut p, v)
 
-    card(p, Zone { id: 0, x: LEFT, y: 588.0, w: 184.0, h: 28.0 }, 8.0, CARD, 1.0)
+    let units = zone(HIT_MEGABITS, v.fonts_open)
+    card(p, Zone { id: 0, x: units.x, y: units.y, w: units.w * 2.0, h: units.h }, 8.0, CARD, 1.0)
     draw_choice(mut p, v, HIT_MEGABITS, !v.s.bytes_unit, "Мбит/с")
     draw_choice(mut p, v, HIT_MEGABYTES, v.s.bytes_unit, "МБ/с")
     draw_switch(mut p, v, HIT_UNIT, v.s.show_unit, "Подпись единиц")
     draw_switch(mut p, v, HIT_OUTLINE, v.s.outline, "Обводка цифр")
     draw_switch(mut p, v, HIT_AUTOSTART, v.autostart, "Запуск с Windows")
+    draw_switch(mut p, v, HIT_UPDATES, v.s.updates, "Следить за обновлениями")
+    draw_update(mut p, v)
 
     let normal = p.normal
-    let reset = zone(HIT_RESET)
+    let reset = zone(HIT_RESET, v.fonts_open)
     if v.hover == HIT_RESET { card(p, reset, 8.0, CARD_HOT, 1.0) }
     centered(mut p, normal, reset, reset.y + 21.0, "Сбросить настройки", SOFT)
-    let done = zone(HIT_DONE)
+    let done = zone(HIT_DONE, v.fonts_open)
     card(p, done, 8.0, if v.hover == HIT_DONE { 0x008C_F0A4 } else { ACCENT }, 1.0)
     centered(mut p, normal, done, done.y + 21.0, "Готово", BACK)
 
@@ -313,16 +396,24 @@ pub fn draw_panel(mut book: FontBook, v: PanelView, k: f64) -> (Canvas, str) nee
 }
 
 test "buttons stay inside the window and never overlap" {
-    let all = zones()
-    for i in 0..all.len() {
-        let a = all[i]
-        assert a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= PANEL_W && a.y + a.h <= PANEL_H
-        for j in 0..i {
-            let b = all[j]
-            assert a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+    let modes: Vec<bool> = [false, true]
+    for open in modes {
+        let all = zones(open)
+        for i in 0..all.len() {
+            let a = all[i]
+            assert a.x >= 0.0 && a.y >= 0.0 && a.x + a.w <= PANEL_W && a.y + a.h <= panel_height(open)
+            for j in 0..i {
+                let b = all[j]
+                assert a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y
+            }
+            assert hit(a.x + a.w / 2.0, a.y + a.h / 2.0, open) == a.id
         }
-        assert hit(a.x + a.w / 2.0, a.y + a.h / 2.0) == a.id
     }
+}
+
+test "fonts can be chosen only when the section is open" {
+    for z in zones(false) { assert z.id < HIT_FACE || z.id >= HIT_FACE + FACE_COUNT }
+    assert zones(true).len() == zones(false).len() + 12
 }
 
 test "sliders reach both ends and hold the value they show" {
