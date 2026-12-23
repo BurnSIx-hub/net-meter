@@ -1,0 +1,147 @@
+// Сам индикатор: рамка, две стрелки, два числа и подпись.
+namespace netmeter
+
+pub const THEME_COUNT: i32 = 6
+
+@derive(Copy)
+pub struct Theme {
+    down: u32
+    up: u32
+    digits: u32
+}
+
+pub fn theme(index: i32) -> Theme {
+    match index {
+        1 => Theme { down: 0x0022_E4FF, up: 0x00FF_4FD8, digits: 0x00F2_F6FF },
+        2 => Theme { down: 0x00FF_FFFF, up: 0x00FF_FFFF, digits: 0x00FF_FFFF },
+        3 => Theme { down: 0x00FF_C247, up: 0x00FF_7A3D, digits: 0x00FF_DD96 },
+        4 => Theme { down: 0x0039_FF88, up: 0x00B6_FF3A, digits: 0x0098_FFBC },
+        5 => Theme { down: 0x007F_CBFF, up: 0x00C3_B2FF, digits: 0x00E4_F3FF },
+        _ => Theme { down: 0x0069_E687, up: 0x00FF_B450, digits: 0x00FF_FFFF },
+    }
+}
+
+const PLATE: u32 = 0x000C_0E12
+/// Высота цифр при размере 100 %.
+const DIGIT_HEIGHT: f64 = 11.0
+
+pub fn unit_label(bytes_unit: bool) -> str {
+    if bytes_unit { "МБ/с" } else { "Мбит/с" }
+}
+
+fn draw_layer(onto: Canvas, layer: Canvas, x: i32, y: i32, alpha: u32) needs { std.Unsafe } {
+    for ly in 0..layer.h {
+        for lx in 0..layer.w {
+            let tx = x + lx
+            let ty = y + ly
+            if tx < 0 || ty < 0 || tx >= onto.w || ty >= onto.h { continue }
+            let c = peek32(pixel_at(layer, lx, ly))
+            if c == 0 { continue }
+            let a = (c >> 24) * alpha / 255
+            let rest = 255 - a
+            let p = pixel_at(onto, tx, ty)
+            let under = peek32(p)
+            let na = a + ((under >> 24) * rest + 127) / 255
+            let r = std.num.min((((c >> 16) & 255) * alpha + ((under >> 16) & 255) * rest + 127) / 255, 255)
+            let g = std.num.min((((c >> 8) & 255) * alpha + ((under >> 8) & 255) * rest + 127) / 255, 255)
+            let b = std.num.min(((c & 255) * alpha + (under & 255) * rest + 127) / 255, 255)
+            poke32(p, (na << 24) | (r << 16) | (g << 8) | b)
+        }
+    }
+}
+
+/// Кладёт готовую картинку (с её собственной прозрачностью) на холст.
+pub fn blit(onto: Canvas, picture: Canvas, x: i32, y: i32) needs { std.Unsafe } {
+    draw_layer(onto, picture, x, y, 255)
+}
+
+/// Тёмная обводка вокруг нарисованного: на светлом фоне без неё белые цифры не прочесть.
+fn draw_halo(onto: Canvas, layer: Canvas, radius: f64, strength: f64) needs { std.Unsafe } {
+    let reach = (radius + 0.99).to_i32()
+    for y in 0..layer.h {
+        for x in 0..layer.w {
+            let own = peek32(pixel_at(layer, x, y)) >> 24
+            if own == 255 { continue }
+            let best: f64 = 0.0
+            for oy in -reach..reach + 1 {
+                for ox in -reach..reach + 1 {
+                    let nx = x + ox
+                    let ny = y + oy
+                    if nx < 0 || ny < 0 || nx >= layer.w || ny >= layer.h { continue }
+                    let a = peek32(pixel_at(layer, nx, ny)) >> 24
+                    if a == 0 { continue }
+                    let far = (ox * ox + oy * oy).to_f64().sqrt()
+                    let share = std.num.clamp(radius + 0.5 - far, 0.0, 1.0) * a.to_f64()
+                    best = std.num.max(best, share)
+                }
+            }
+            // под полупрозрачным краем буквы обводка не нужна целиком
+            let left = (255 - own).to_f64() / 255.0
+            put(onto, x, y, 0, (best * strength * left).to_u32())
+        }
+    }
+}
+
+pub struct Look {
+    rx: str
+    tx: str
+    s: Settings
+    /// открыты настройки: видно границы, можно брать мышью
+    editing: bool
+}
+
+/// Рисует индикатор на новом холсте; k — сколько точек экрана в одной условной.
+pub fn draw_widget(mut book: FontBook, look: Look, k: f64) -> Canvas needs { Win, std.Unsafe } {
+    let s = look.s
+    let f = face(s.face)
+    let colors = theme(s.theme)
+    let digits_h = DIGIT_HEIGHT * k
+    trim_cuts(mut book)
+    let base_slot = digit_font(mut book, s.face, digits_h).slot
+    let unit_face = if f.cyrillic { s.face } else { 0 }
+    let unit_h = digits_h * if f.cyrillic { 0.68 } else { 0.72 }
+
+    let rx = look.rx.replace(",", f.point)
+    let tx = look.tx.replace(",", f.point)
+    let rx_w = number_length(mut book, s.face, digits_h, rx)
+    let tx_w = number_length(mut book, s.face, digits_h, tx)
+    let slot = std.num.max(base_slot, std.num.max(rx_w, tx_w))
+    let unit = unit_label(s.bytes_unit)
+    let unit_w = if s.show_unit { unit_length(mut book, unit_face, unit_h, unit) + (7.0 * k).to_i32() } else { 0 }
+
+    let pad: i32 = (9.0 * k).to_i32()
+    let arrow_w: i32 = std.num.max((9.5 * k).to_i32(), 4)
+    let gap: i32 = (5.0 * k).to_i32()
+    let between: i32 = (11.0 * k).to_i32()
+    let w = pad * 2 + (arrow_w + gap + slot) * 2 + between + unit_w
+    let h: i32 = std.num.max((25.0 * k + 0.5).to_i32(), 12)
+
+    let layer = new_canvas(w, h)
+    let baseline = (h.to_f64() / 2.0 + digits_h / 2.0 + 0.5).to_i32()
+    let rx_x = pad + arrow_w + gap
+    let tx_arrow = rx_x + slot + between
+    let tx_x = tx_arrow + arrow_w + gap
+    stamp_number(mut book, layer, s.face, digits_h, rx_x + slot - rx_w, baseline, rx, colors.digits)
+    stamp_number(mut book, layer, s.face, digits_h, tx_x + slot - tx_w, baseline, tx, colors.digits)
+    if s.show_unit { let _ = stamp(mut book, layer, unit_face, unit_h, tx_x + slot + (7.0 * k).to_i32(), baseline, unit, colors.digits, 0.78) }
+    let tall = arrow_w.to_f64() * 0.82
+    let arrow_y = (h.to_f64() - tall) / 2.0
+    arrow(layer, pad.to_f64(), arrow_y, arrow_w.to_f64(), tall, false, colors.down)
+    arrow(layer, tx_arrow.to_f64(), arrow_y, arrow_w.to_f64(), tall, true, colors.up)
+
+    let out = new_canvas(w, h)
+    let solid = (100 - s.plate).to_f64() / 100.0
+    // пока открыты настройки, рамка чуть видна даже при полной прозрачности: иначе мышь пройдёт насквозь
+    let shown = if look.editing { std.num.max(solid, 0.02) } else { solid }
+    let wide_f = w.to_f64()
+    let high_f = h.to_f64()
+    fill_box(out, 0.0, 0.0, wide_f, high_f, 7.0 * k, PLATE, shown)
+    stroke_box(out, 0.0, 0.0, wide_f, high_f, 7.0 * k, std.num.max(k, 1.0), 0x00FF_FFFF, solid * 0.14)
+    if look.editing { stroke_box(out, 0.0, 0.0, wide_f, high_f, 7.0 * k, std.num.max(k * 1.5, 1.0), colors.down, 0.9) }
+    let seen = (100 - s.digits).to_f64() / 100.0
+    if s.outline { draw_halo(out, layer, 1.3 * k, seen * 0.8) }
+    draw_layer(out, layer, 0, 0, (seen * 255.0 + 0.5).to_u32())
+
+    drop_canvas(layer)
+    move out
+}

@@ -1,0 +1,264 @@
+// Шрифты цифр: обычный системный и одиннадцать свободных, вшитых в программу.
+namespace netmeter
+
+pub const FACE_COUNT: i32 = 12
+/// Номер первого шрифта среди вшитых данных; остальные идут подряд.
+const FIRST_FONT_ID: u64 = 100
+
+pub struct Face {
+    label: str
+    family: str
+    weight: i32
+    /// есть ли в шрифте русские буквы для «Мбит/с»
+    cyrillic: bool
+    /// чем отделять дробную часть (у табло запятой нет)
+    point: str
+}
+
+fn face_of(label: str, family: str, weight: i32, cyrillic: bool) -> Face {
+    Face { label: label.clone(), family: family.clone(), weight, cyrillic, point: "," }
+}
+
+/// Порядок совпадает с порядком файлов в build.ps1.
+pub fn face(index: i32) -> Face {
+    match index {
+        1 => face_of("Russo One", "Russo One", 400, true),
+        2 => face_of("Play", "Play", 700, true),
+        3 => face_of("Tektur", "Tektur", 600, true),
+        4 => face_of("Kelly Slab", "Kelly Slab", 400, true),
+        5 => face_of("Oswald", "Oswald", 500, true),
+        6 => face_of("Comfortaa", "Comfortaa", 700, true),
+        7 => face_of("Orbitron", "Orbitron", 700, false),
+        8 => face_of("Пиксели", "Handjet SemiBold Square Single", 600, true),
+        9 => face_of("Приставка", "Press Start 2P", 400, true),
+        10 => Face { label: "Табло", family: "DSEG7 Classic", weight: 700, cyrillic: false, point: "." },
+        11 => face_of("Руслан", "Ruslan Display", 400, true),
+        _ => face_of("Обычный", "Segoe UI Semibold", 600, true),
+    }
+}
+
+/// Готовый шрифт нужного роста и ширина места под число в нём.
+@derive(Copy)
+pub struct Cut {
+    index: i32
+    height: f64
+    font: u64
+    slot: i32
+}
+
+/// Готовая картинка цифры или подписи: белая, на прозрачном.
+struct Sprite {
+    index: i32
+    height: f64
+    text: str
+    /// на сколько сдвигать следующую
+    advance: i32
+    picture: Canvas
+}
+
+const SPRITE_SIDE: i32 = 40
+
+/// Какие шрифты уже отданы Windows и какой высоты у них цифры (доля кегля; 0 — не меряли).
+pub struct FontBook {
+    loaded: Vec<bool>
+    handles: Vec<u64>
+    caps: Vec<f64>
+    cuts: Vec<Cut>
+    /// Windows рисует каждую цифру один раз, дальше число складывается из готовых картинок:
+    /// иначе вшитый шрифт стоил бы до 20 мс работы каждую секунду
+    sprites: Vec<Sprite>
+}
+
+pub fn new_book() -> FontBook {
+    let loaded: Vec<bool> = []
+    let caps: Vec<f64> = []
+    let handles: Vec<u64> = []
+    for _ in 0..FACE_COUNT {
+        loaded.push(false)
+        caps.push(0.0)
+        handles.push(0)
+    }
+    FontBook { loaded: move loaded, handles: move handles, caps: move caps, cuts: [], sprites: [] }
+}
+
+pub fn make_font(family: str, weight: i32, pixels: f64) -> u64 needs { Win, std.Unsafe } {
+    let name = wide(family)
+    let height: i32 = std.num.max((pixels + 0.5).to_i32(), 4)
+    // 1 — любой набор знаков, 4 — сглаживание в оттенках серого
+    let handle = Win.create_font(0 - height, 0, 0, 0, weight, 0, 0, 0, 1, 0, 0, 4, 0, name)
+    release(name)
+    handle
+}
+
+fn load_embedded(index: i32) -> u64 needs { Win, std.Unsafe } {
+    let found = Win.find_resource(0, FIRST_FONT_ID + index.to_u64(), 10) // 10 — просто данные
+    if found == 0 { return 0 }
+    let data = Win.lock_resource(Win.load_resource(0, found))
+    let cell = alloc(4)
+    let handle = Win.add_font(data, Win.resource_size(0, found), 0, cell)
+    release(cell)
+    handle
+}
+
+fn drop_cuts(mut book: FontBook) needs { Win } {
+    for cut in book.cuts { let _ = Win.delete_object(cut.font) }
+    book.cuts = []
+    for sprite in book.sprites { drop_canvas(sprite.picture) }
+    book.sprites = []
+}
+
+/// Пока тянут ползунок размера, готовых шрифтов копится много. Звать до рисования, а не посреди.
+pub fn trim_cuts(mut book: FontBook) needs { Win } {
+    if book.cuts.len() > 48 { drop_cuts(mut book) }
+}
+
+/// Возвращает Windows все вшитые шрифты: после закрытия настроек нужен только один,
+/// он загрузится сам при следующем рисовании.
+pub fn unload_fonts(mut book: FontBook) needs { Win } {
+    drop_cuts(mut book)
+    for i in 0..book.handles.len() {
+        if book.handles[i] != 0 { let _ = Win.remove_font(book.handles[i]) }
+        book.handles[i] = 0
+        book.loaded[i] = false
+    }
+}
+
+/// Высота цифры «8» в долях кегля: шрифты сильно разные, а цифры должны выходить одного роста.
+fn measure_caps(f: Face) -> f64 needs { Win, std.Unsafe } {
+    let font = make_font(f.family, f.weight, 100.0)
+    let c = new_canvas(260, 200)
+    draw_text(c, font, 40, 150, "8", 0x00FF_FFFF, 1.0)
+    let top: i32 = -1
+    let bottom: i32 = 0
+    for y in 0..c.h {
+        for x in 0..c.w {
+            if (peek32(pixel_at(c, x, y)) >> 24) > 127 {
+                if top < 0 { top = y }
+                bottom = y
+            }
+        }
+    }
+    drop_canvas(c)
+    let _ = Win.delete_object(font)
+    if top < 0 { 0.7 } else { (bottom + 1 - top).to_f64() / 100.0 }
+}
+
+/// Имя шрифта, который Windows дала на самом деле: незнакомое имя она молча заменяет другим.
+pub fn real_family(font: u64) -> str needs { Win, std.Unsafe } {
+    let dc = Win.create_compatible_dc(0)
+    let old = Win.select_object(dc, font)
+    let buf = alloc(128)
+    let _ = Win.text_face(dc, 63, buf)
+    let name = from_wide(buf, 63)
+    release(buf)
+    let _ = Win.select_object(dc, old)
+    let _ = Win.delete_dc(dc)
+    move name
+}
+
+/// Самая широкая цифра шрифта: число занимает постоянное место и не дёргается.
+fn number_width(font: u64, point: str) -> i32 needs { Win, std.Unsafe } {
+    let widest: i32 = 0
+    for d in 0..10i32 { widest = std.num.max(widest, text_width(font, "$d")) }
+    widest * 3 + text_width(font, point)
+}
+
+/// Шрифт, у которого цифры высотой ровно digit_height точек. Удалять его не нужно.
+pub fn digit_font(mut book: FontBook, index: i32, digit_height: f64) -> Cut needs { Win, std.Unsafe } {
+    for cut in book.cuts {
+        if cut.index == index && cut.height == digit_height { return cut }
+    }
+    let f = face(index)
+    let at = index.to_u64()
+    if !book.loaded[at] {
+        if index > 0 { book.handles[at] = load_embedded(index) }
+        if book.caps[at] == 0.0 { book.caps[at] = measure_caps(f) }
+        book.loaded[at] = true
+    }
+    let font = make_font(f.family, f.weight, digit_height / book.caps[at])
+    let cut = Cut { index, height: digit_height, font, slot: number_width(font, f.point) }
+    book.cuts.push(cut)
+    cut
+}
+
+/// Число по знакам: «28,5» → «2», «8», «,», «5».
+fn single_signs(number: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in number.chars() {
+        if c >= 48 && c <= 57 { out.push("${c - 48}") } else if c == 46 { out.push(".") } else { out.push(",") }
+    }
+    move out
+}
+
+test "a number falls apart into signs" {
+    let v = single_signs("28,5")
+    assert v.len() == 4
+    assert v[0] == "2" && v[1] == "8" && v[2] == "," && v[3] == "5"
+    assert single_signs("3.0")[1] == "."
+}
+
+fn find_sprite(book: FontBook, index: i32, height: f64, text: str) -> i64 {
+    for i in 0..book.sprites.len() {
+        let s = book.sprites[i]
+        if s.index == index && s.height == height && s.text == text { return i.to_i64() }
+    }
+    -1
+}
+
+fn sprite(mut book: FontBook, index: i32, height: f64, text: str) -> u64 needs { Win, std.Unsafe } {
+    let found = find_sprite(book, index, height, text)
+    if found >= 0 { return found.to_u64() }
+    let font = digit_font(mut book, index, height).font
+    let advance = text_width(font, text)
+    // сверху и снизу запас: у «б» и запятой есть части выше и ниже цифр
+    let picture = new_canvas(advance + SPRITE_SIDE * 2, (height * 2.2).to_i32() + 4)
+    draw_text(picture, font, SPRITE_SIDE, (height * 1.5).to_i32() + 2, text, 0x00FF_FFFF, 1.0)
+    book.sprites.push(Sprite { index, height, text: text.clone(), advance, picture: move picture })
+    book.sprites.len() - 1
+}
+
+/// Видно ли в картинке хоть что-нибудь — для проверки шрифтов перед выпуском.
+pub fn has_ink(mut book: FontBook, index: i32, height: f64, text: str) -> bool needs { Win, std.Unsafe } {
+    let at = sprite(mut book, index, height, text)
+    for i in 0..(book.sprites[at].picture.w * book.sprites[at].picture.h).to_u64() {
+        if (peek32(book.sprites[at].picture.bits + i * 4) >> 24) > 100 { return true }
+    }
+    false
+}
+
+/// Ширина строки; каждый знак строки — отдельная картинка.
+pub fn number_length(mut book: FontBook, index: i32, height: f64, digits: str) -> i32 needs { Win, std.Unsafe } {
+    let total: i32 = 0
+    for c in single_signs(digits) {
+        let at = sprite(mut book, index, height, c)
+        total += book.sprites[at].advance
+    }
+    total
+}
+
+pub fn unit_length(mut book: FontBook, index: i32, height: f64, unit: str) -> i32 needs { Win, std.Unsafe } {
+    let at = sprite(mut book, index, height, unit)
+    book.sprites[at].advance
+}
+
+/// Кладёт готовую картинку с текстом нужным цветом и возвращает её ширину.
+pub fn stamp(mut book: FontBook, onto: Canvas, index: i32, height: f64, x: i32, baseline: i32, text: str, rgb: u32, alpha: f64) -> i32 needs { Win, std.Unsafe } {
+    let at = sprite(mut book, index, height, text)
+    let s = book.sprites[at]
+    let strength: u32 = (alpha * 255.0 + 0.5).to_u32()
+    let top = baseline - (height * 1.5).to_i32() - 2
+    for py in 0..s.picture.h {
+        for px in 0..s.picture.w {
+            let a = peek32(pixel_at(s.picture, px, py)) >> 24
+            if a > 0 { put(onto, x - SPRITE_SIDE + px, top + py, rgb, a * strength / 255) }
+        }
+    }
+    s.advance
+}
+
+pub fn stamp_number(mut book: FontBook, onto: Canvas, index: i32, height: f64, x: i32, baseline: i32, digits: str, rgb: u32) needs { Win, std.Unsafe } {
+    let at = x
+    for c in single_signs(digits) {
+        at += stamp(mut book, onto, index, height, at, baseline, c, rgb, 1.0)
+    }
+}

@@ -1,0 +1,245 @@
+// Настройки: что можно менять, как это хранится и где на экране стоит индикатор.
+namespace netmeter
+
+@derive(Copy)
+pub struct Settings {
+    /// прозрачность рамки, 0–100 %
+    plate: i32
+    /// прозрачность цифр, 0–90 %: совсем невидимые цифры никому не нужны
+    digits: i32
+    /// размер, 70–250 %
+    size: i32
+    face: i32
+    theme: i32
+    outline: bool
+    show_unit: bool
+    bytes_unit: bool
+    /// место: 0–8 слева направо, сверху вниз
+    anchor: i32
+    /// отступ от этого места в точках экрана
+    dx: i32
+    dy: i32
+    /// левый верхний угол выбранного монитора
+    mon_x: i32
+    mon_y: i32
+}
+
+pub const MARGIN: i32 = 6
+pub const DIGITS_MAX: i32 = 90
+pub const SIZE_MIN: i32 = 70
+pub const SIZE_MAX: i32 = 250
+
+pub fn defaults() -> Settings {
+    Settings {
+        plate: 65, digits: 0, size: 100, face: 0, theme: 0,
+        outline: true, show_unit: true, bytes_unit: false,
+        anchor: 2, dx: MARGIN, dy: MARGIN, mon_x: 0, mon_y: 0,
+    }
+}
+
+pub fn settings_text(s: Settings) -> str {
+    let outline = if s.outline { 1 } else { 0i32 }
+    let unit = if s.show_unit { 1 } else { 0i32 }
+    let bytes = if s.bytes_unit { 1 } else { 0i32 }
+    let look = "plate=${s.plate}\ndigits=${s.digits}\nsize=${s.size}\nface=${s.face}\ntheme=${s.theme}\n"
+    let flags = "outline=$outline\nunit=$unit\nbytes=$bytes\n"
+    let place = "anchor=${s.anchor}\ndx=${s.dx}\ndy=${s.dy}\nmon_x=${s.mon_x}\nmon_y=${s.mon_y}\n"
+    "$look$flags$place"
+}
+
+/// Читает файл настроек; незнакомое пропускает, числа вне границ поправляет.
+pub fn parse_settings(text: str) -> Settings {
+    let s = defaults()
+    for raw in text.split("\n") {
+        let parts = raw.trim().split("=")
+        if parts.len() != 2 { continue }
+        let wide_value: i64 = try { std.text.parse_i64(parts[1])? } catch {
+            std.Malformed { .. } => { continue }
+            std.Overflow { .. } => { continue }
+        }
+        let v: i32 = std.num.clamp(wide_value, -100_000, 100_000).to_i32()
+        match parts[0] {
+            "plate" => { s.plate = std.num.clamp(v, 0, 100) }
+            "digits" => { s.digits = std.num.clamp(v, 0, DIGITS_MAX) }
+            "size" => { s.size = std.num.clamp(v, SIZE_MIN, SIZE_MAX) }
+            "face" => { s.face = std.num.clamp(v, 0, FACE_COUNT - 1) }
+            "theme" => { s.theme = std.num.clamp(v, 0, THEME_COUNT - 1) }
+            "outline" => { s.outline = v != 0 }
+            "unit" => { s.show_unit = v != 0 }
+            "bytes" => { s.bytes_unit = v != 0 }
+            "anchor" => { s.anchor = std.num.clamp(v, 0, 8) }
+            "dx" => { s.dx = v }
+            "dy" => { s.dy = v }
+            "mon_x" => { s.mon_x = v }
+            "mon_y" => { s.mon_y = v }
+            _ => {}
+        }
+    }
+    s
+}
+
+// --- место на экране ---
+
+@derive(Copy)
+pub struct Screen {
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+    /// то же без панели задач
+    work_left: i32
+    work_top: i32
+    work_right: i32
+    work_bottom: i32
+    dpi: i32
+}
+
+@derive(Copy)
+pub struct Spot {
+    x: i32
+    y: i32
+}
+
+fn along(anchor: i32, lo: i32, hi: i32, size: i32, shift: i32) -> i32 {
+    match anchor {
+        0 => lo + shift,
+        1 => lo + (hi - lo - size) / 2 + shift,
+        _ => hi - size - shift,
+    }
+}
+
+fn keep_inside(v: i32, lo: i32, hi: i32, size: i32) -> i32 {
+    std.num.max(std.num.min(v, hi - size), lo)
+}
+
+/// Где должен стоять индикатор размером w×h.
+pub fn place(s: Settings, m: Screen, w: i32, h: i32) -> Spot {
+    let x = along(s.anchor % 3, m.work_left, m.work_right, w, s.dx)
+    let y = along(s.anchor / 3, m.work_top, m.work_bottom, h, s.dy)
+    Spot { x: keep_inside(x, m.left, m.right, w), y: keep_inside(y, m.top, m.bottom, h) }
+}
+
+fn third(center: i32, lo: i32, hi: i32) -> i32 {
+    std.num.clamp((center - lo) * 3 / std.num.max(hi - lo, 1), 0, 2)
+}
+
+fn shift_for(anchor: i32, lo: i32, hi: i32, size: i32, v: i32) -> i32 {
+    match anchor {
+        0 => v - lo,
+        1 => v - lo - (hi - lo - size) / 2,
+        _ => hi - size - v,
+    }
+}
+
+/// Обратная задача: индикатор перетащили в точку x, y — к какому краю его привязать.
+pub fn drop_at(mut s: Settings, m: Screen, w: i32, h: i32, x: i32, y: i32) {
+    let cx = keep_inside(x, m.left, m.right, w)
+    let cy = keep_inside(y, m.top, m.bottom, h)
+    let column = third(cx + w / 2, m.left, m.right)
+    let row = third(cy + h / 2, m.top, m.bottom)
+    s.anchor = row * 3 + column
+    s.dx = shift_for(column, m.work_left, m.work_right, w, cx)
+    s.dy = shift_for(row, m.work_top, m.work_bottom, h, cy)
+    s.mon_x = m.left
+    s.mon_y = m.top
+}
+
+/// Выбор места кнопкой: отступ возвращается к обычному.
+pub fn choose_anchor(mut s: Settings, anchor: i32) {
+    s.anchor = anchor
+    s.dx = if anchor % 3 == 1 { 0 } else { MARGIN }
+    s.dy = if anchor / 3 == 1 { 0 } else { MARGIN }
+}
+
+/// Сдвиг стрелками: right и down — в точках экрана, к какому бы краю ни был привязан индикатор.
+pub fn nudge(mut s: Settings, m: Screen, w: i32, h: i32, right: i32, down: i32) {
+    let now = place(s, m, w, h)
+    drop_at(mut s, m, w, h, now.x + right, now.y + down)
+}
+
+fn test_screen() -> Screen {
+    Screen { left: 0, top: 0, right: 2560, bottom: 1440, work_left: 0, work_top: 0, work_right: 2560, work_bottom: 1392, dpi: 96 }
+}
+
+test "default place is the top right corner" {
+    let at = place(defaults(), test_screen(), 200, 24)
+    assert at.x == 2560 - 200 - MARGIN
+    assert at.y == MARGIN
+}
+
+test "every anchor stays on screen, above the taskbar" {
+    let s = defaults()
+    for a in 0..9i32 {
+        choose_anchor(mut s, a)
+        let at = place(s, test_screen(), 200, 24)
+        assert at.x >= 0 && at.x + 200 <= 2560
+        assert at.y >= 0 && at.y + 24 <= 1392
+    }
+}
+
+test "dragging puts the indicator exactly where it was dropped" {
+    let s = defaults()
+    let m = test_screen()
+    for y in 0..29i32 {
+        for x in 0..40i32 {
+            let tx = x * 59
+            let ty = y * 48
+            drop_at(mut s, m, 201, 25, tx, ty)
+            let at = place(s, m, 201, 25)
+            assert at.x == tx
+            assert at.y == ty
+        }
+    }
+}
+
+test "a second monitor to the left works too" {
+    let m = Screen { left: -1920, top: 100, right: 0, bottom: 1180, work_left: -1920, work_top: 100, work_right: 0, work_bottom: 1140, dpi: 96 }
+    let s = defaults()
+    drop_at(mut s, m, 200, 24, -1900, 110)
+    let at = place(s, m, 200, 24)
+    assert at.x == -1900 && at.y == 110
+    assert s.anchor == 0 && s.mon_x == -1920
+    drop_at(mut s, m, 200, 24, 500, 5000)
+    let edge = place(s, m, 200, 24)
+    assert edge.x == -200 && edge.y == 1156
+}
+
+test "arrow keys move by one pixel from any side" {
+    let s = defaults()
+    let m = test_screen()
+    for a in 0..9i32 {
+        choose_anchor(mut s, a)
+        let before = place(s, m, 200, 24)
+        let right: i32 = if a % 3 == 2 { -1 } else { 1 }
+        nudge(mut s, m, 200, 24, right, 1)
+        let after = place(s, m, 200, 24)
+        assert after.x == before.x + right && after.y == before.y + 1
+    }
+}
+
+test "settings survive a round trip" {
+    let s = defaults()
+    s.plate = 100
+    s.digits = 35
+    s.size = 180
+    s.face = 10
+    s.theme = 3
+    s.outline = false
+    s.bytes_unit = true
+    s.show_unit = false
+    s.anchor = 7
+    s.dx = -44
+    s.dy = 12
+    s.mon_x = -1920
+    let text = settings_text(s)
+    let back = parse_settings(text)
+    assert settings_text(back) == text
+    assert back.dx == -44 && back.mon_x == -1920 && !back.outline
+}
+
+test "a broken settings file does no harm" {
+    let s = parse_settings("size=99999\nface=-5\nplate=abc\n=\n\ndigits=100\r\nwhat=1\nanchor=99999999999999999999")
+    assert s.size == SIZE_MAX && s.face == 0
+    assert s.plate == defaults().plate
+    assert s.digits == DIGITS_MAX && s.anchor == 2
+}

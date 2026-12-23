@@ -1,0 +1,207 @@
+// Объявления функций Windows и мелкие помощники для работы с сырой памятью.
+namespace netmeter
+
+@repr(C)
+pub struct Msg {
+    hwnd: u64
+    message: u32
+    wparam: u64
+    lparam: i64
+    time: u32
+    x: i32
+    y: i32
+    extra: u32
+}
+
+@repr(C)
+pub struct Point {
+    x: i32
+    y: i32
+}
+
+@repr(C)
+pub struct Size {
+    w: i32
+    h: i32
+}
+
+@repr(C)
+pub struct Blend {
+    op: u8
+    flags: u8
+    alpha: u8
+    format: u8
+}
+
+@repr(C)
+pub struct MonitorInfo {
+    size: u32
+    left: i32
+    top: i32
+    right: i32
+    bottom: i32
+    work_left: i32
+    work_top: i32
+    work_right: i32
+    work_bottom: i32
+    flags: u32
+}
+
+@repr(C)
+pub struct WndClass {
+    size: u32
+    style: u32
+    proc: std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>
+    class_extra: i32
+    window_extra: i32
+    instance: u64
+    icon: u64
+    cursor: u64
+    background: u64
+    menu_name: u64
+    class_name: u64
+    small_icon: u64
+}
+
+pub extern service Win {
+    fn module_file_name(module: u64, buf: u64, len: u32) -> u32 = "GetModuleFileNameW";
+    fn module_handle(name: u64) -> u64 = "GetModuleHandleW";
+    fn tick_count() -> u64 = "GetTickCount64";
+    fn process_heap() -> u64 = "GetProcessHeap";
+    fn heap_alloc(heap: u64, flags: u32, bytes: u64) -> u64 = "HeapAlloc";
+    fn heap_free(heap: u64, flags: u32, p: u64) -> i32 = "HeapFree";
+
+    fn find_resource(module: u64, name: u64, kind: u64) -> u64 = "FindResourceW";
+    fn load_resource(module: u64, resource: u64) -> u64 = "LoadResource";
+    fn lock_resource(handle: u64) -> u64 = "LockResource";
+    fn resource_size(module: u64, resource: u64) -> u32 = "SizeofResource";
+    fn add_font(data: u64, size: u32, reserved: u64, count_cell: u64) -> u64 = "AddFontMemResourceEx";
+
+    fn remove_font(handle: u64) -> i32 = "RemoveFontMemResourceEx";
+
+    fn reg_create(root: u64, path: u64, reserved: u32, class: u64, options: u32, access: u32, security: u64, key_cell: u64, how: u64) -> i32 = "RegCreateKeyExW";
+    fn reg_set(key: u64, name: u64, reserved: u32, kind: u32, data: u64, bytes: u32) -> i32 = "RegSetValueExW";
+    fn reg_query(key: u64, name: u64, reserved: u64, kind: u64, data: u64, bytes_cell: u64) -> i32 = "RegQueryValueExW";
+    fn reg_delete(key: u64, name: u64) -> i32 = "RegDeleteValueW";
+    fn reg_close(key: u64) -> i32 = "RegCloseKey";
+
+    fn get_if_table(cell: u64) -> u32 = "GetIfTable2";
+    fn free_mib_table(table: u64) = "FreeMibTable";
+
+    fn register_class(class: WndClass) -> u16 = "RegisterClassExW";
+    fn create_window(ex_style: u32, class: u64, title: u64, style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, instance: u64, param: u64) -> u64 = "CreateWindowExW";
+    fn destroy_window(hwnd: u64) -> i32 = "DestroyWindow";
+    fn def_window_proc(hwnd: u64, msg: u32, wparam: u64, lparam: i64) -> i64 = "DefWindowProcW";
+    fn find_window(class: u64, title: u64) -> u64 = "FindWindowW";
+    fn get_message(mut msg: Msg, hwnd: u64, first: u32, last: u32) -> i32 = "GetMessageW";
+    fn peek_message(mut msg: Msg, hwnd: u64, first: u32, last: u32, remove: u32) -> i32 = "PeekMessageW";
+    fn set_capture(hwnd: u64) -> u64 = "SetCapture";
+    fn release_capture() -> i32 = "ReleaseCapture";
+    fn set_window_long(hwnd: u64, index: i32, value: i64) -> i64 = "SetWindowLongPtrW";
+    fn load_cursor(instance: u64, name: u64) -> u64 = "LoadCursorW";
+    fn allow_foreground(process: u32) -> i32 = "AllowSetForegroundWindow";
+    fn monitor_from_point(point: u64, flags: u32) -> u64 = "MonitorFromPoint";
+    fn get_monitor_info(monitor: u64, mut info: MonitorInfo) -> i32 = "GetMonitorInfoW";
+    fn get_dpi_for_monitor(monitor: u64, kind: i32, x_cell: u64, y_cell: u64) -> i32 = "GetDpiForMonitor";
+    fn dispatch_message(mut msg: Msg) -> i64 = "DispatchMessageW";
+    fn register_message(name: u64) -> u32 = "RegisterWindowMessageW";
+    fn post_message(hwnd: u64, msg: u32, wparam: u64, lparam: i64) -> i32 = "PostMessageW";
+    fn post_quit_message(code: i32) = "PostQuitMessage";
+    fn set_timer(hwnd: u64, id: u64, ms: u32, proc: u64) -> u64 = "SetTimer";
+    fn show_window(hwnd: u64, cmd: i32) -> i32 = "ShowWindow";
+    fn set_window_pos(hwnd: u64, after: u64, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32 = "SetWindowPos";
+    fn update_layered_window(hwnd: u64, screen: u64, mut dst: Point, mut size: Size, memory: u64, mut src: Point, key: u32, mut blend: Blend, flags: u32) -> i32 = "UpdateLayeredWindow";
+    fn get_dc(hwnd: u64) -> u64 = "GetDC";
+    fn release_dc(hwnd: u64, dc: u64) -> i32 = "ReleaseDC";
+    fn get_system_metrics(index: i32) -> i32 = "GetSystemMetrics";
+    fn set_dpi_awareness(context: u64) -> i32 = "SetProcessDpiAwarenessContext";
+
+    fn create_popup_menu() -> u64 = "CreatePopupMenu";
+    fn append_menu(menu: u64, flags: u32, id: u64, text: u64) -> i32 = "AppendMenuW";
+    fn track_popup_menu(menu: u64, flags: u32, x: i32, y: i32, reserved: i32, hwnd: u64, rect: u64) -> i32 = "TrackPopupMenu";
+    fn destroy_menu(menu: u64) -> i32 = "DestroyMenu";
+    fn set_foreground_window(hwnd: u64) -> i32 = "SetForegroundWindow";
+    fn get_cursor_pos(mut point: Point) -> i32 = "GetCursorPos";
+    fn create_icon_indirect(info: u64) -> u64 = "CreateIconIndirect";
+    fn destroy_icon(icon: u64) -> i32 = "DestroyIcon";
+    fn notify_icon(message: u32, data: u64) -> i32 = "Shell_NotifyIconW";
+
+    fn create_compatible_dc(dc: u64) -> u64 = "CreateCompatibleDC";
+    fn delete_dc(dc: u64) -> i32 = "DeleteDC";
+    fn select_object(dc: u64, object: u64) -> u64 = "SelectObject";
+    fn delete_object(object: u64) -> i32 = "DeleteObject";
+    fn create_dib_section(dc: u64, info: u64, usage: u32, bits_cell: u64, section: u64, offset: u32) -> u64 = "CreateDIBSection";
+    fn create_bitmap(w: i32, h: i32, planes: u32, bits: u32, data: u64) -> u64 = "CreateBitmap";
+    fn create_font(height: i32, width: i32, escapement: i32, orientation: i32, weight: i32, italic: u32, underline: u32, strike: u32, charset: u32, out_precision: u32, clip_precision: u32, quality: u32, pitch: u32, face: u64) -> u64 = "CreateFontW";
+    fn text_out(dc: u64, x: i32, y: i32, text: u64, len: i32) -> i32 = "TextOutW";
+    fn text_extent(dc: u64, text: u64, len: i32, mut size: Size) -> i32 = "GetTextExtentPoint32W";
+    fn text_face(dc: u64, len: i32, name: u64) -> i32 = "GetTextFaceW";
+    fn set_text_color(dc: u64, color: u32) -> u32 = "SetTextColor";
+    fn set_bk_mode(dc: u64, mode: i32) -> i32 = "SetBkMode";
+    fn set_text_align(dc: u64, align: u32) -> u32 = "SetTextAlign";
+    fn gdi_flush() -> i32 = "GdiFlush";
+}
+
+// --- сырая память ---
+
+/// Обнулённый блок из кучи процесса.
+pub fn alloc(bytes: u64) -> u64 needs { Win } {
+    Win.heap_alloc(Win.process_heap(), 8, bytes)
+}
+
+pub fn release(p: u64) needs { Win } {
+    let _ = Win.heap_free(Win.process_heap(), 0, p)
+}
+
+pub fn peek8(p: u64) -> u8 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(p).read() }
+pub fn peek16(p: u64) -> u16 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u16>(p).read() }
+pub fn peek32(p: u64) -> u32 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(p).read() }
+pub fn peek64(p: u64) -> u64 needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(p).read() }
+pub fn poke8(p: u64, v: u8) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(p).write(v) }
+pub fn poke16(p: u64, v: u16) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u16>(p).write(v) }
+pub fn poke32(p: u64, v: u32) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u32>(p).write(v) }
+pub fn poke64(p: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(p).write(v) }
+
+// --- строки UTF-16 ---
+
+pub fn utf16(s: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for c in s.chars() {
+        if c < 0x1_0000 {
+            units.push(c.to_u16())
+        } else {
+            let v = c - 0x1_0000
+            units.push((0xD800 + (v >> 10)).to_u16())
+            units.push((0xDC00 + (v & 0x3FF)).to_u16())
+        }
+    }
+    move units
+}
+
+/// Копия строки в UTF-16 с нулём на конце; освобождать через release().
+pub fn wide(s: str) -> u64 needs { Win, std.Unsafe } {
+    let units = utf16(s)
+    let p = alloc((units.len() + 1) * 2)
+    for i in 0..units.len() { poke16(p + i * 2, units[i]) }
+    p
+}
+
+/// Читает строку UTF-16 (не длиннее max знаков) из памяти Windows.
+pub fn from_wide(p: u64, max: u64) -> str needs { std.Unsafe } {
+    let bytes: Vec<u8> = []
+    for i in 0..max {
+        let c: u32 = peek16(p + i * 2).to_u32()
+        if c == 0 { break }
+        if c < 0x80 {
+            bytes.push(c.to_u8())
+        } else if c < 0x800 {
+            bytes.push((0xC0 | (c >> 6)).to_u8())
+            bytes.push((0x80 | (c & 0x3F)).to_u8())
+        } else {
+            bytes.push((0xE0 | (c >> 12)).to_u8())
+            bytes.push((0x80 | ((c >> 6) & 0x3F)).to_u8())
+            bytes.push((0x80 | (c & 0x3F)).to_u8())
+        }
+    }
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "" }
+}

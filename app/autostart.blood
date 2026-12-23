@@ -1,0 +1,53 @@
+// Запуск вместе с Windows: запись в реестре текущего пользователя, права администратора не нужны.
+namespace netmeter
+
+const USER_ROOT: u64 = 0xFFFF_FFFF_8000_0001
+const RUN_KEY: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+const RUN_NAME: str = "NetMeter"
+
+fn open_run() -> u64 needs { Win, std.Unsafe } {
+    let path = wide(RUN_KEY)
+    let cell = alloc(8)
+    let failed = Win.reg_create(USER_ROOT, path, 0, 0, 0, 3, 0, cell, 0) // 3 — читать и писать значения
+    let key = if failed == 0 { peek64(cell) } else { 0 }
+    release(cell)
+    release(path)
+    key
+}
+
+fn run_command(exe: str) -> str { "\"$exe\" --autostart" }
+
+/// Включён ли запуск именно этой копии программы.
+pub fn autostart_on(exe: str) -> bool needs { Win, std.Unsafe } {
+    let key = open_run()
+    if key == 0 { return false }
+    let name = wide(RUN_NAME)
+    let room: u32 = 4096
+    let data = alloc(room.to_u64() + 2)
+    let cell = alloc(4)
+    poke32(cell, room)
+    let failed = Win.reg_query(key, name, 0, 0, data, cell)
+    let now = if failed == 0 { from_wide(data, 2048) } else { "" }
+    release(cell)
+    release(data)
+    release(name)
+    let _ = Win.reg_close(key)
+    now == run_command(exe)
+}
+
+pub fn set_autostart(exe: str, on: bool) needs { Win, std.Unsafe } {
+    let key = open_run()
+    if key == 0 { return }
+    let name = wide(RUN_NAME)
+    if on {
+        let command = run_command(exe)
+        let data = wide(command)
+        let bytes = ((utf16(command).len() + 1) * 2).to_u32()
+        let _ = Win.reg_set(key, name, 0, 1, data, bytes)
+        release(data)
+    } else {
+        let _ = Win.reg_delete(key, name)
+    }
+    release(name)
+    let _ = Win.reg_close(key)
+}

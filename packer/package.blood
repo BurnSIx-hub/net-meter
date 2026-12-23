@@ -1,0 +1,11 @@
+Package {
+    name: "packer"
+    version: "1.0.0"
+    entry: "packer.main"
+    ffi: Ffi {
+        symbols: [
+            "BeginUpdateResourceW", "UpdateResourceW", "EndUpdateResourceW",
+            "GetProcessHeap", "HeapAlloc", "HeapFree",
+        ]
+    }
+}

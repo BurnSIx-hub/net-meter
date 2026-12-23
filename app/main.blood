@@ -1,0 +1,662 @@
+// NetMeter: прозрачный индикатор скорости сети поверх окон. Главный цикл, трей и мышь.
+namespace netmeter
+
+const WM_CLOSE: u32 = 0x0010
+const WM_KEYDOWN: u32 = 0x0100
+const WM_TIMER: u32 = 0x0113
+const WM_MOUSEMOVE: u32 = 0x0200
+const WM_LBUTTONDOWN: u32 = 0x0201
+const WM_LBUTTONUP: u32 = 0x0202
+const WM_RBUTTONUP: u32 = 0x0205
+const WM_TRAY: u32 = 0x8001
+const WM_TRAY_POSTED: u32 = 0x8002
+const WM_REGISTERED_POSTED: u32 = 0x8003
+const WM_OPEN_SETTINGS: u32 = 0x8004
+const WM_CLOSE_POSTED: u32 = 0x8005
+const FIRST_REGISTERED: u32 = 0xC000
+
+const WS_POPUP: u32 = 0x8000_0000
+// поверх всех | без кнопки на панели задач | полупрозрачное | не берёт фокус
+const EX_OVERLAY: u32 = 0x0808_0088
+const EX_CLICK_THROUGH: u32 = 0x20
+// кнопка на панели задач | полупрозрачное
+const EX_PANEL: u32 = 0x000C_0000
+
+const CONTROL_CLASS: str = "NetMeterBloodCtl"
+const OVERLAY_CLASS: str = "NetMeterBlood"
+const PANEL_CLASS: str = "NetMeterBloodPanel"
+
+struct App {
+    previous: Map<u64, Counters>
+    last_tick: u64
+    rx_rate: u64
+    tx_rate: u64
+    rx_total: u64
+    tx_total: u64
+    s: Settings
+    book: FontBook
+    exe: str
+    path: str
+    hidden: bool
+
+    control: u64
+    overlay: u64
+    /// 0 — настройки закрыты
+    panel: u64
+    /// что нарисовано на экране сейчас: одинаковое второй раз не рисуем
+    shown: str
+    x: i32
+    y: i32
+    w: i32
+    h: i32
+
+    panel_x: i32
+    panel_y: i32
+    panel_k: f64
+    hover: i32
+    autostart: bool
+    /// что держит мышь: ползунок, шапка окна или сам индикатор
+    held: i32
+    grab_x: i32
+    grab_y: i32
+    panel_dirty: bool
+    overlay_dirty: bool
+}
+
+const HELD_OVERLAY: i32 = 100
+
+/// Обработчик оконных сообщений. Состояния не держит: важное перекладывает в очередь,
+/// где его разберёт главный цикл.
+@c_fn("netmeter_wndproc")
+fn wndproc(hwnd: u64, msg: u32, wparam: u64, lparam: i64) -> i64 needs { Win } {
+    if msg == WM_TRAY {
+        let _ = Win.post_message(hwnd, WM_TRAY_POSTED, wparam, lparam)
+        return 0
+    }
+    if msg >= FIRST_REGISTERED {
+        // сюда приходит и "TaskbarCreated": проводник перезапустился, значок надо вернуть
+        let _ = Win.post_message(hwnd, WM_REGISTERED_POSTED, msg.to_u64(), 0)
+        return 0
+    }
+    if msg == WM_CLOSE {
+        let _ = Win.post_message(hwnd, WM_CLOSE_POSTED, 0, 0)
+        return 0
+    }
+    Win.def_window_proc(hwnd, msg, wparam, lparam)
+}
+
+pub extern service Callbacks {
+    @c_symbol("netmeter_wndproc")
+    fn window_proc() -> std.ffi.CFn<fn(u64, u32, u64, i64) -> i64>;
+}
+
+fn register(class_name: str, big_icon: u64, small_icon: u64) needs { Win, Callbacks, std.Unsafe } {
+    let name = wide(class_name)
+    let class = WndClass {
+        size: 80,
+        style: 0,
+        proc: Callbacks.window_proc(),
+        class_extra: 0,
+        window_extra: 0,
+        instance: Win.module_handle(0),
+        icon: big_icon,
+        cursor: Win.load_cursor(0, 32512), // обычная стрелка
+        background: 0,
+        menu_name: 0,
+        class_name: name,
+        small_icon,
+    }
+    let _ = Win.register_class(class)
+    release(name)
+}
+
+fn make_window(class_name: str, ex_style: u32) -> u64 needs { Win, std.Unsafe } {
+    let name = wide(class_name)
+    let title = wide("Скорость сети")
+    let hwnd = Win.create_window(ex_style, name, title, WS_POPUP, 0, 0, 0, 0, 0, 0, Win.module_handle(0), 0)
+    release(title)
+    release(name)
+    hwnd
+}
+
+// --- измерение ---
+
+fn sample(mut a: App) needs { Win, std.Unsafe } {
+    let now = Win.tick_count()
+    let ms = now - a.last_tick
+    if ms <= 100 { return }
+    let adapters = read_adapters(false)
+    let rx: u64 = 0
+    let tx: u64 = 0
+    for id in adapters.byId.keys_view() {
+        if a.previous.lookup(id) is .Some(before) {
+            let cur = adapters.byId.lookup(id) ?? before
+            if cur.rx >= before.rx { rx += cur.rx - before.rx }
+            if cur.tx >= before.tx { tx += cur.tx - before.tx }
+        }
+    }
+    a.rx_rate = rx * 1000 / ms
+    a.tx_rate = tx * 1000 / ms
+    a.rx_total += rx
+    a.tx_total += tx
+    a.last_tick = now
+    a.previous = adapters.byId.clone()
+}
+
+// --- экраны ---
+
+fn screen_at(x: i32, y: i32) -> Screen needs { Win, std.Unsafe } {
+    let packed = (x.to_i64() & 0xFFFF_FFFF).to_u64() | ((y.to_i64() & 0xFFFF_FFFF).to_u64() << 32)
+    let monitor = Win.monitor_from_point(packed, 2) // 2 — ближайший, если этого уже нет
+    let i = MonitorInfo { size: 40, left: 0, top: 0, right: 0, bottom: 0, work_left: 0, work_top: 0, work_right: 0, work_bottom: 0, flags: 0 }
+    let _ = Win.get_monitor_info(monitor, mut i)
+    let cells = alloc(8)
+    let failed = Win.get_dpi_for_monitor(monitor, 0, cells, cells + 4)
+    let dpi: i32 = if failed == 0 { peek32(cells).to_i32() } else { 96 }
+    release(cells)
+    Screen {
+        left: i.left, top: i.top, right: i.right, bottom: i.bottom,
+        work_left: i.work_left, work_top: i.work_top, work_right: i.work_right, work_bottom: i.work_bottom,
+        dpi: std.num.max(dpi, 96),
+    }
+}
+
+fn my_screen(a: App) -> Screen needs { Win, std.Unsafe } {
+    screen_at(a.s.mon_x, a.s.mon_y)
+}
+
+fn show_canvas(hwnd: u64, c: Canvas, x: i32, y: i32) needs { Win } {
+    let screen = Win.get_dc(0)
+    let dst = Point { x, y }
+    let src = Point { x: 0, y: 0 }
+    let size = Size { w: c.w, h: c.h }
+    let blend = Blend { op: 0, flags: 0, alpha: 255, format: 1 }
+    let _ = Win.update_layered_window(hwnd, screen, mut dst, mut size, c.dc, mut src, 0, mut blend, 2)
+    let _ = Win.release_dc(0, screen)
+}
+
+fn refresh_overlay(mut a: App) needs { Win, std.Unsafe } {
+    a.overlay_dirty = false
+    if a.hidden { return }
+    let m = my_screen(a)
+    let rx = format_rate(a.rx_rate, a.s.bytes_unit)
+    let tx = format_rate(a.tx_rate, a.s.bytes_unit)
+    let editing = a.panel != 0
+    let place_key = "${m.left} ${m.top} ${m.work_right} ${m.work_bottom} ${m.dpi}"
+    let key = "$rx $tx $editing $place_key ${settings_text(a.s)}"
+    if key == a.shown { return }
+    let k = m.dpi.to_f64() / 96.0 * a.s.size.to_f64() / 100.0
+    let c = draw_widget(mut a.book, Look { rx: move rx, tx: move tx, s: a.s, editing }, k)
+    let at = place(a.s, m, c.w, c.h)
+    show_canvas(a.overlay, c, at.x, at.y)
+    a.x = at.x
+    a.y = at.y
+    a.w = c.w
+    a.h = c.h
+    a.shown = move key
+    drop_canvas(c)
+}
+
+// --- окно настроек ---
+
+fn refresh_panel(mut a: App) needs { Win, std.Unsafe } {
+    a.panel_dirty = false
+    if a.panel == 0 { return }
+    let v = PanelView {
+        s: a.s,
+        rx: format_rate(a.rx_rate, a.s.bytes_unit),
+        tx: format_rate(a.tx_rate, a.s.bytes_unit),
+        hover: a.hover,
+        autostart: a.autostart,
+    }
+    let (c, _) = draw_panel(mut a.book, v, a.panel_k)
+    show_canvas(a.panel, c, a.panel_x, a.panel_y)
+    drop_canvas(c)
+}
+
+fn open_panel(mut a: App) needs { Win, std.Unsafe } {
+    if a.panel != 0 {
+        let _ = Win.set_foreground_window(a.panel)
+        return
+    }
+    let m = my_screen(a)
+    let room = (m.work_bottom - m.work_top).to_f64()
+    // на маленьком экране окно ужимается, чтобы влезть целиком
+    a.panel_k = std.num.min(m.dpi.to_f64() / 96.0, (room - 24.0) / PANEL_H)
+    let w = (PANEL_W * a.panel_k).to_i32()
+    let h = (PANEL_H * a.panel_k).to_i32()
+    a.panel_x = m.work_left + (m.work_right - m.work_left - w) / 2
+    a.panel_y = m.work_top + (m.work_bottom - m.work_top - h) / 2
+    a.hover = 0
+    a.held = 0
+    a.autostart = autostart_on(a.exe)
+    a.panel = make_window(PANEL_CLASS, EX_PANEL)
+    a.hidden = false
+    // пока настройки открыты, индикатор ловит мышь и его можно таскать
+    let _ = Win.set_window_long(a.overlay, -20, EX_OVERLAY.to_i64())
+    refresh_panel(mut a)
+    refresh_overlay(mut a)
+    let _ = Win.show_window(a.overlay, 4)
+    let _ = Win.show_window(a.panel, 5)
+    let _ = Win.set_foreground_window(a.panel)
+}
+
+fn close_panel(mut a: App) needs { Win, std.Unsafe, std.sys.Fs } {
+    if a.panel == 0 { return }
+    let _ = Win.release_capture()
+    let _ = Win.destroy_window(a.panel)
+    a.panel = 0
+    a.held = 0
+    let _ = Win.set_window_long(a.overlay, -20, (EX_OVERLAY | EX_CLICK_THROUGH).to_i64())
+    save_settings(a)
+    unload_fonts(mut a.book)
+    refresh_overlay(mut a)
+}
+
+fn changed(mut a: App) {
+    a.panel_dirty = true
+    a.overlay_dirty = true
+}
+
+fn press(mut a: App, id: i32) needs { Win, std.Unsafe, std.sys.Fs } {
+    if id == HIT_CLOSE || id == HIT_DONE {
+        close_panel(mut a)
+        return
+    }
+    if id >= HIT_ANCHOR && id < HIT_ANCHOR + 9 { choose_anchor(mut a.s, id - HIT_ANCHOR) }
+    if id >= HIT_FACE && id < HIT_FACE + FACE_COUNT { a.s.face = id - HIT_FACE }
+    if id >= HIT_THEME && id < HIT_THEME + THEME_COUNT { a.s.theme = id - HIT_THEME }
+    if id == HIT_OUTLINE { a.s.outline = !a.s.outline }
+    if id == HIT_UNIT { a.s.show_unit = !a.s.show_unit }
+    if id == HIT_MEGABITS { a.s.bytes_unit = false }
+    if id == HIT_MEGABYTES { a.s.bytes_unit = true }
+    if id == HIT_AUTOSTART {
+        set_autostart(a.exe, !a.autostart)
+        a.autostart = autostart_on(a.exe)
+    }
+    if id == HIT_RESET {
+        // монитор остаётся тем же: сбрасывается вид, а не выбор экрана
+        let fresh = defaults()
+        fresh.mon_x = a.s.mon_x
+        fresh.mon_y = a.s.mon_y
+        a.s = fresh
+    }
+    changed(mut a)
+}
+
+fn low_word(v: i64) -> i32 {
+    let w = v & 0xFFFF
+    (if w >= 0x8000 { w - 0x1_0000 } else { w }).to_i32()
+}
+
+/// То, что держит мышь, идёт за ней: индикатор, само окно или ползунок.
+fn follow(mut a: App, at: Point, panel_mx: f64) needs { Win, std.Unsafe } {
+    if a.held == HELD_OVERLAY {
+        let m = screen_at(at.x, at.y)
+        drop_at(mut a.s, m, a.w, a.h, at.x - a.grab_x, at.y - a.grab_y)
+        changed(mut a)
+    } else if a.held == HIT_HEADER {
+        a.panel_x = at.x - a.grab_x
+        a.panel_y = at.y - a.grab_y
+        // 0x15: не менять размер, порядок окон и фокус
+        let _ = Win.set_window_pos(a.panel, 0, a.panel_x, a.panel_y, 0, 0, 0x15)
+    } else if is_slider(a.held) {
+        drag_slider(mut a.s, a.held, panel_mx)
+        changed(mut a)
+    }
+}
+
+fn on_mouse(mut a: App, msg: Msg) needs { Win, std.Unsafe, std.sys.Fs } {
+    let mx = low_word(msg.lparam).to_f64() / a.panel_k
+    let my = low_word(msg.lparam >> 16).to_f64() / a.panel_k
+    let on_panel = msg.hwnd == a.panel
+    let at = Point { x: msg.x, y: msg.y } // где мышь была в миг сообщения
+
+    if msg.message == WM_LBUTTONDOWN {
+        let id = if on_panel { hit(mx, my) } else { HELD_OVERLAY }
+        a.held = id
+        if id == HELD_OVERLAY {
+            a.grab_x = at.x - a.x
+            a.grab_y = at.y - a.y
+        } else if id == HIT_HEADER {
+            a.grab_x = at.x - a.panel_x
+            a.grab_y = at.y - a.panel_y
+        } else if is_slider(id) {
+            drag_slider(mut a.s, id, mx)
+            changed(mut a)
+        }
+        let _ = Win.set_capture(msg.hwnd)
+        return
+    }
+    if msg.message == WM_MOUSEMOVE {
+        // кнопку могли отпустить за пределами окна — тогда держать уже нечего
+        if a.held != 0 && (msg.wparam & 1) == 0 { a.held = 0 }
+        if a.held != 0 {
+            follow(mut a, at, mx)
+        } else {
+            let now = if on_panel { hit(mx, my) } else { 0 }
+            if now != a.hover {
+                a.hover = now
+                a.panel_dirty = true
+            }
+        }
+        return
+    }
+    if msg.message == WM_LBUTTONUP {
+        // последний отрезок пути мог прийти только вместе с отпусканием
+        follow(mut a, at, mx)
+        let was = a.held
+        a.held = 0
+        let _ = Win.release_capture()
+        if was == HELD_OVERLAY || is_slider(was) { save_settings(a) }
+        // кнопка срабатывает, только если отпустили на ней же
+        if on_panel && was != 0 && was == hit(mx, my) && !is_slider(was) && was != HIT_HEADER {
+            press(mut a, was)
+            save_settings(a)
+        }
+    }
+}
+
+fn on_key(mut a: App, key: u64) needs { Win, std.Unsafe, std.sys.Fs } {
+    if key == 0x1B || key == 0x0D {
+        close_panel(mut a)
+        return
+    }
+    let (right, down): (i32, i32) = match key {
+        0x25 => (-1, 0),
+        0x26 => (0, -1),
+        0x27 => (1, 0),
+        0x28 => (0, 1),
+        _ => (0, 0),
+    }
+    if right != 0 || down != 0 {
+        let m = my_screen(a)
+        nudge(mut a.s, m, a.w, a.h, right, down)
+        changed(mut a)
+    }
+}
+
+// --- файл настроек ---
+
+fn exe_path() -> str needs { Win, std.Unsafe } {
+    let buf = alloc(2048)
+    let _ = Win.module_file_name(0, buf, 1024)
+    let path = from_wide(buf, 1024)
+    release(buf)
+    move path
+}
+
+/// Файл настроек рядом с программой. Нужны *_in с host_flavor(): простые
+/// std.path.parent и join понимают только пути с "/".
+pub fn ini_next_to(exe: str) -> str {
+    let flavor = std.path.host_flavor()
+    let dir = try { std.path.parent_in(flavor, exe)? } catch { NotFound => "." }
+    std.path.join_in(flavor, dir, "netmeter.ini")
+}
+
+fn save_settings(a: App) needs { std.sys.Fs } {
+    try { std.sys.write_text(a.path, settings_text(a.s))? } catch { std.sys.IoError { .. } => () }
+}
+
+// --- значок в трее и меню ---
+
+fn tray_data(hwnd: u64, icon: u64) -> u64 needs { Win, std.Unsafe } {
+    let data = alloc(976) // NOTIFYICONDATAW
+    poke32(data, 976)
+    poke64(data + 8, hwnd)
+    poke32(data + 16, 1)
+    poke32(data + 20, 7) // сообщение, значок, подсказка
+    poke32(data + 24, WM_TRAY)
+    poke64(data + 32, icon)
+    data
+}
+
+fn set_tip(data: u64, a: App) needs { Win, std.Unsafe } {
+    let rx = format_amount(a.rx_total)
+    let tx = format_amount(a.tx_total)
+    let tip = utf16("Скорость сети\nС запуска принято $rx\nотдано $tx")
+    let n = std.num.min(tip.len(), 127)
+    for i in 0..n { poke16(data + 40 + i * 2, tip[i]) }
+    poke16(data + 40 + n * 2, 0)
+}
+
+fn item(menu: u64, id: u64, label: str) needs { Win, std.Unsafe } {
+    let p = wide(label)
+    let _ = Win.append_menu(menu, 0, id, p)
+    release(p)
+}
+
+/// Показывает меню у курсора и возвращает номер выбранной строки (0 — ничего).
+fn ask_menu(a: App) -> i32 needs { Win, std.Unsafe } {
+    let menu = Win.create_popup_menu()
+    item(menu, 1, "Настройки…")
+    item(menu, 2, if a.hidden { "Показать" } else { "Спрятать" })
+    let _ = Win.append_menu(menu, 0x800, 0, 0)
+    item(menu, 3, "Закрыть")
+    let at = Point { x: 0, y: 0 }
+    let _ = Win.get_cursor_pos(mut at)
+    let _ = Win.set_foreground_window(a.control) // иначе меню не закроется щелчком мимо
+    // 0x102: вернуть номер выбранного, открывать и по правой кнопке
+    let choice = Win.track_popup_menu(menu, 0x102, at.x, at.y, 0, a.control, 0)
+    let _ = Win.destroy_menu(menu)
+    choice
+}
+
+fn on_tray(mut a: App, event: u32) needs { Win, std.Unsafe, std.sys.Fs } {
+    if event == WM_LBUTTONUP {
+        open_panel(mut a)
+    } else if event == WM_RBUTTONUP {
+        let choice = ask_menu(a)
+        if choice == 1 {
+            open_panel(mut a)
+        } else if choice == 2 {
+            if !a.hidden { close_panel(mut a) }
+            a.hidden = !a.hidden
+            a.shown = ""
+            refresh_overlay(mut a)
+            let _ = Win.show_window(a.overlay, if a.hidden { 0 } else { 4 })
+        } else if choice == 3 {
+            Win.post_quit_message(0)
+        }
+    }
+}
+
+// --- запуск ---
+
+fn running() -> u64 needs { Win, std.Unsafe } {
+    let name = wide(CONTROL_CLASS)
+    let other = Win.find_window(name, 0)
+    release(name)
+    other
+}
+
+fn write_picture(path: str, c: Canvas) needs { std.Unsafe, std.sys.Fs } {
+    try { std.sys.Fs.write(path, picture_file(c))? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Проверка без окон: рисует всё в файлы и записывает, каким подписям тесно
+/// и какие шрифты Windows подменила. Пустой tight.txt — всё в порядке.
+fn draw_samples(folder: str) needs { Win, std.Unsafe, std.sys.Fs } {
+    let book = new_book()
+    let tight: str = ""
+    let s = defaults()
+    let scales: Vec<i32> = [100, 125, 150, 200]
+    for scale in scales {
+        let v = PanelView { s, rx: "87,4", tx: "3,52", hover: 0, autostart: true }
+        let (c, bad) = draw_panel(mut book, v, scale.to_f64() / 100.0)
+        write_picture("$folder/panel-$scale.bmp", c)
+        drop_canvas(c)
+        tight.push(bad)
+    }
+    let sheet = new_canvas(1260, 12 * 62)
+    for y in 0..sheet.h {
+        for x in 0..sheet.w {
+            let rgb: u32 = if x < 630 { 0x0020_3A50 } else { 0x00E8_EDF2 }
+            put(sheet, x, y, rgb, 255)
+        }
+    }
+    for i in 0..FACE_COUNT {
+        for side in 0..2i32 {
+            s.face = i
+            s.theme = i % THEME_COUNT
+            s.plate = if side == 0 { 60 } else { 100 }
+            let c = draw_widget(mut book, Look { rx: "123", tx: "4,56", s, editing: false }, 1.0)
+            let big = draw_widget(mut book, Look { rx: "87,4", tx: "0,09", s, editing: false }, 1.6)
+            blit(sheet, c, 16 + side * 630, i * 62 + (62 - c.h) / 2)
+            blit(sheet, big, 258 + side * 630, i * 62 + (62 - big.h) / 2)
+            drop_canvas(c)
+            drop_canvas(big)
+        }
+    }
+    for i in 0..FACE_COUNT {
+        let font = digit_font(mut book, i, 20.0).font
+        let got = real_family(font)
+        let want = face(i).family
+        if got != want { tight.push("[$want -> $got]") }
+        for sign in single_signs("0123456789${face(i).point}") {
+            if !has_ink(mut book, i, 20.0, sign) { tight.push("[$want: empty $sign]") }
+        }
+    }
+    write_picture("$folder/fonts.bmp", sheet)
+    drop_canvas(sheet)
+    let icons = new_canvas(520, 280)
+    let left: i32 = 8
+    let sides: Vec<i32> = [256, 64, 48, 32, 24, 16]
+    for side in sides {
+        draw_icon(icons, left, 12, side)
+        left += side + 12
+    }
+    write_picture("$folder/icons.bmp", icons)
+    drop_canvas(icons)
+    try { std.sys.write_text("$folder/tight.txt", tight)? } catch { std.sys.IoError { .. } => () }
+}
+
+fn run(args: Vec<str>) needs { Win, Callbacks, std.sys.Fs, std.Unsafe } {
+    let mode = if args.len() > 0 { args[0].clone() } else { "" }
+    if mode == "--dump" && args.len() == 2 {
+        // для проверки: записать суммарные счётчики и выйти
+        let t = read_adapters(true)
+        let names = t.names.clone()
+        try { std.sys.write_text(args[1], "${t.total.rx} ${t.total.tx} $names")? } catch { std.sys.IoError { .. } => () }
+        return
+    }
+    if mode == "--icon" && args.len() == 2 {
+        try { std.sys.Fs.write(args[1], icon_file())? } catch { std.sys.IoError { .. } => () }
+        return
+    }
+    if mode == "--samples" && args.len() == 2 {
+        draw_samples(args[1])
+        return
+    }
+    let other = running()
+    if mode == "--exit" {
+        if other != 0 { let _ = Win.post_message(other, WM_CLOSE, 0, 0) }
+        return
+    }
+    if other != 0 {
+        // уже работает: повторный запуск открывает настройки
+        let _ = Win.allow_foreground(0xFFFF_FFFF)
+        if mode != "--autostart" { let _ = Win.post_message(other, WM_OPEN_SETTINGS, 0, 0) }
+        return
+    }
+
+    let _ = Win.set_dpi_awareness(0xFFFF_FFFF_FFFF_FFFC) // свой масштаб на каждый монитор
+    let big_icon = make_icon(Win.get_system_metrics(11))
+    let small_icon = make_icon(Win.get_system_metrics(49))
+    register(CONTROL_CLASS, big_icon, small_icon)
+    register(OVERLAY_CLASS, big_icon, small_icon)
+    register(PANEL_CLASS, big_icon, small_icon)
+    let exe = exe_path()
+    let path = ini_next_to(exe)
+    let saved = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => "",
+        std.Malformed { .. } => "",
+    }
+    let first_run = saved.len() == 0
+    let first = read_adapters(false)
+    let a = App {
+        previous: first.byId.clone(), last_tick: Win.tick_count(),
+        rx_rate: 0, tx_rate: 0, rx_total: 0, tx_total: 0,
+        s: parse_settings(saved), book: new_book(), exe: move exe, path: move path, hidden: false,
+        control: make_window(CONTROL_CLASS, 0x80),
+        overlay: make_window(OVERLAY_CLASS, EX_OVERLAY | EX_CLICK_THROUGH),
+        panel: 0, shown: "", x: 0, y: 0, w: 0, h: 0,
+        panel_x: 0, panel_y: 0, panel_k: 1.0, hover: 0, autostart: false,
+        held: 0, grab_x: 0, grab_y: 0, panel_dirty: false, overlay_dirty: false,
+    }
+
+    let tray = tray_data(a.control, small_icon)
+    set_tip(tray, a)
+    let _ = Win.notify_icon(0, tray)
+    let created_name = wide("TaskbarCreated")
+    let taskbar_created: u64 = Win.register_message(created_name).to_u64()
+    release(created_name)
+
+    refresh_overlay(mut a)
+    let _ = Win.show_window(a.overlay, 4) // показать, не активируя
+    let _ = Win.set_timer(a.control, 1, 1000, 0)
+    if first_run && mode != "--autostart" {
+        save_settings(a)
+        open_panel(mut a)
+    }
+
+    let ticks: u64 = 0
+    let msg = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }
+    let peeked = Msg { hwnd: 0, message: 0, wparam: 0, lparam: 0, time: 0, x: 0, y: 0, extra: 0 }
+    while Win.get_message(mut msg, 0, 0, 0) > 0 {
+        let m = msg.message
+        if m == WM_TIMER {
+            sample(mut a)
+            ticks += 1
+            a.overlay_dirty = true
+            a.panel_dirty = a.panel != 0
+            if !a.hidden {
+                // снова наверх: не двигая, не меняя размер и не забирая фокус
+                let _ = Win.set_window_pos(a.overlay, 0xFFFF_FFFF_FFFF_FFFF, 0, 0, 0, 0, 0x13)
+            }
+            if ticks % 10 == 0 {
+                set_tip(tray, a)
+                let _ = Win.notify_icon(1, tray)
+            }
+        } else if m == WM_REGISTERED_POSTED {
+            if msg.wparam == taskbar_created { let _ = Win.notify_icon(0, tray) }
+        } else if m == WM_TRAY_POSTED {
+            on_tray(mut a, (msg.lparam & 0xFFFF).to_u32())
+        } else if m == WM_OPEN_SETTINGS {
+            open_panel(mut a)
+        } else if m == WM_CLOSE_POSTED {
+            if a.panel != 0 && msg.hwnd == a.panel { close_panel(mut a) } else { Win.post_quit_message(0) }
+        } else if a.panel != 0 && (m == WM_LBUTTONDOWN || m == WM_MOUSEMOVE || m == WM_LBUTTONUP) {
+            on_mouse(mut a, msg)
+        } else if m == WM_KEYDOWN && a.panel != 0 {
+            on_key(mut a, msg.wparam)
+        } else {
+            let _ = Win.dispatch_message(mut msg)
+        }
+        // рисуем, когда очередь разобрана: быстрая мышь не копит лишних кадров
+        if (a.overlay_dirty || a.panel_dirty) && Win.peek_message(mut peeked, 0, 0, 0, 0) == 0 {
+            if a.overlay_dirty { refresh_overlay(mut a) }
+            if a.panel_dirty { refresh_panel(mut a) }
+        }
+    }
+
+    save_settings(a)
+    let _ = Win.notify_icon(2, tray)
+    release(tray)
+    if a.panel != 0 { let _ = Win.destroy_window(a.panel) }
+    let _ = Win.destroy_window(a.overlay)
+    let _ = Win.destroy_window(a.control)
+    let _ = Win.destroy_icon(big_icon)
+    let _ = Win.destroy_icon(small_icon)
+}
+
+// Свои функции Windows для компилятора — сырой доступ к памяти, поэтому всё подключается явно.
+pub fn main() {
+    provide { std.Unsafe } {
+        provide { Win, Callbacks } {
+            provide { std.sys.Host } {
+                run(std.os.args())
+            }
+        }
+    }
+}

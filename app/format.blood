@@ -1,0 +1,64 @@
+// Число для плашки. Считаем в сотых долях целыми числами, запятая — как принято по-русски.
+namespace netmeter
+
+pub fn format_rate(bytes_per_second: u64, bytes_unit: bool) -> str {
+    let amount = if bytes_unit { bytes_per_second } else { bytes_per_second * 8 }
+    let hundredths = (amount + 5_000) / 10_000
+    if hundredths < 1_000 {
+        let whole = hundredths / 100
+        let tens = (hundredths / 10) % 10
+        let ones = hundredths % 10
+        "$whole,$tens$ones"
+    } else if hundredths < 9_995 {
+        let tenths = (hundredths + 5) / 10
+        let whole = tenths / 10
+        let rest = tenths % 10
+        "$whole,$rest"
+    } else {
+        let whole = (hundredths + 50) / 100
+        "$whole"
+    }
+}
+
+/// Объём для подсказки: «512 МБ», «1,37 ГБ».
+pub fn format_amount(bytes: u64) -> str {
+    let megabytes = bytes / 1_000_000
+    if megabytes < 1_000 { return "$megabytes МБ" }
+    let hundredths = bytes / 10_000_000
+    let whole = hundredths / 100
+    let tens = (hundredths / 10) % 10
+    let ones = hundredths % 10
+    "$whole,$tens$ones ГБ"
+}
+
+test "amounts of traffic" {
+    assert format_amount(999_999) == "0 МБ"
+    assert format_amount(512_000_000) == "512 МБ"
+    assert format_amount(1_375_000_000) == "1,37 ГБ"
+}
+
+test "idle traffic keeps two decimals" {
+    assert format_rate(0, false) == "0,00"
+    assert format_rate(10_000, false) == "0,08"
+}
+
+test "megabits and megabytes" {
+    assert format_rate(1_250_000, false) == "10,0"
+    assert format_rate(1_250_000, true) == "1,25"
+    assert format_rate(125_000_000, false) == "1000"
+}
+
+test "boundaries round upward cleanly" {
+    assert format_rate(1_249_000, false) == "9,99"
+    assert format_rate(12_493_750, false) == "100"
+}
+
+test "utf16 of the unit label" {
+    let units = utf16("Мб/с")
+    assert units.len() == 4
+    assert units[0] == 0x41C
+}
+
+test "settings file sits next to a Windows exe" {
+    assert ini_next_to("D:\\Apps\\NetMeter\\netmeter.exe") == "D:\\Apps\\NetMeter\\netmeter.ini"
+}

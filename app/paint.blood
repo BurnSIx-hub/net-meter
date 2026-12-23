@@ -1,0 +1,168 @@
+// Рисование: 32-битный холст, фигуры со сглаживанием по расстоянию до края и текст Windows.
+// Цвета в холсте уже умножены на прозрачность — так их ждёт UpdateLayeredWindow.
+namespace netmeter
+
+pub struct Canvas {
+    dc: u64
+    bitmap: u64
+    old: u64
+    bits: u64
+    w: i32
+    h: i32
+}
+
+pub fn new_canvas(w: i32, h: i32) -> Canvas needs { Win, std.Unsafe } {
+    let info = alloc(44)
+    poke32(info, 40)
+    poke32(info + 4, w.to_u32())
+    poke32(info + 8, (0 - h).to_u32()) // отрицательная высота: строки сверху вниз
+    poke16(info + 12, 1)
+    poke16(info + 14, 32)
+    let cell = alloc(8)
+    let dc = Win.create_compatible_dc(0)
+    let bitmap = Win.create_dib_section(0, info, 0, cell, 0, 0)
+    let bits = peek64(cell)
+    let old = Win.select_object(dc, bitmap)
+    release(cell)
+    release(info)
+    Canvas { dc, bitmap, old, bits, w, h }
+}
+
+pub fn drop_canvas(c: Canvas) needs { Win } {
+    let _ = Win.select_object(c.dc, c.old)
+    let _ = Win.delete_object(c.bitmap)
+    let _ = Win.delete_dc(c.dc)
+}
+
+pub fn pixel_at(c: Canvas, x: i32, y: i32) -> u64 {
+    c.bits + (y * c.w + x).to_u64() * 4
+}
+
+/// Кладёт цвет поверх пикселя; alpha — от 0 до 255.
+pub fn over(under: u32, rgb: u32, alpha: u32) -> u32 {
+    let rest = 255 - alpha
+    let a = alpha + ((under >> 24) * rest + 127) / 255
+    let r = (((rgb >> 16) & 255) * alpha + ((under >> 16) & 255) * rest + 127) / 255
+    let g = (((rgb >> 8) & 255) * alpha + ((under >> 8) & 255) * rest + 127) / 255
+    let b = ((rgb & 255) * alpha + (under & 255) * rest + 127) / 255
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+pub fn put(c: Canvas, x: i32, y: i32, rgb: u32, alpha: u32) needs { std.Unsafe } {
+    if alpha == 0 || x < 0 || y < 0 || x >= c.w || y >= c.h { return }
+    let p = pixel_at(c, x, y)
+    poke32(p, over(peek32(p), rgb, alpha))
+}
+
+/// Доля закраски пикселя по расстоянию до края фигуры (внутри — отрицательное).
+fn cover(distance: f64, alpha: f64) -> u32 {
+    (std.num.clamp(0.5 - distance, 0.0, 1.0) * alpha * 255.0 + 0.5).to_u32()
+}
+
+pub fn box_distance(px: f64, py: f64, x: f64, y: f64, w: f64, h: f64, r: f64) -> f64 {
+    let dx = (px - x - w / 2.0).abs() - w / 2.0 + r
+    let dy = (py - y - h / 2.0).abs() - h / 2.0 + r
+    let ox = std.num.max(dx, 0.0)
+    let oy = std.num.max(dy, 0.0)
+    (ox * ox + oy * oy).sqrt() + std.num.min(std.num.max(dx, dy), 0.0) - r
+}
+
+pub fn segment_distance(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let vx = bx - ax
+    let vy = by - ay
+    let t = std.num.clamp(((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy), 0.0, 1.0)
+    let dx = px - ax - vx * t
+    let dy = py - ay - vy * t
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Треугольник с горизонтальным основанием шириной w; tip_up — вершина сверху.
+pub fn arrow_distance(px: f64, py: f64, x: f64, y: f64, w: f64, h: f64, tip_up: bool) -> f64 {
+    let dy = if tip_up { py - y } else { y + h - py } // расстояние от вершины вниз
+    let dx = (px - x - w / 2.0).abs()
+    let side = (w / 2.0 * w / 2.0 + h * h).sqrt()
+    std.num.max(dy - h, (dx * h - dy * w / 2.0) / side)
+}
+
+pub fn fill_box(c: Canvas, x: f64, y: f64, w: f64, h: f64, r: f64, rgb: u32, alpha: f64) needs { std.Unsafe } {
+    for py in std.num.max((y - 1.0).to_i32(), 0)..std.num.min((y + h + 2.0).to_i32(), c.h) {
+        for px in std.num.max((x - 1.0).to_i32(), 0)..std.num.min((x + w + 2.0).to_i32(), c.w) {
+            put(c, px, py, rgb, cover(box_distance(px.to_f64() + 0.5, py.to_f64() + 0.5, x, y, w, h, r), alpha))
+        }
+    }
+}
+
+/// Контур толщиной t, целиком внутри прямоугольника.
+pub fn stroke_box(c: Canvas, x: f64, y: f64, w: f64, h: f64, r: f64, t: f64, rgb: u32, alpha: f64) needs { std.Unsafe } {
+    for py in std.num.max((y - 1.0).to_i32(), 0)..std.num.min((y + h + 2.0).to_i32(), c.h) {
+        for px in std.num.max((x - 1.0).to_i32(), 0)..std.num.min((x + w + 2.0).to_i32(), c.w) {
+            let d = box_distance(px.to_f64() + 0.5, py.to_f64() + 0.5, x, y, w, h, r)
+            put(c, px, py, rgb, cover((d + t / 2.0).abs() - t / 2.0, alpha))
+        }
+    }
+}
+
+pub fn line(c: Canvas, ax: f64, ay: f64, bx: f64, by: f64, t: f64, rgb: u32, alpha: f64) needs { std.Unsafe } {
+    let x0 = (std.num.min(ax, bx) - t).to_i32()
+    let x1 = (std.num.max(ax, bx) + t + 1.0).to_i32()
+    let y0 = (std.num.min(ay, by) - t).to_i32()
+    let y1 = (std.num.max(ay, by) + t + 1.0).to_i32()
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let d = segment_distance(px.to_f64() + 0.5, py.to_f64() + 0.5, ax, ay, bx, by)
+            put(c, px, py, rgb, cover(d - t / 2.0, alpha))
+        }
+    }
+}
+
+pub fn arrow(c: Canvas, x: f64, y: f64, w: f64, h: f64, tip_up: bool, rgb: u32) needs { std.Unsafe } {
+    for py in y.to_i32() - 1..(y + h).to_i32() + 2 {
+        for px in x.to_i32() - 1..(x + w).to_i32() + 2 {
+            put(c, px, py, rgb, cover(arrow_distance(px.to_f64() + 0.5, py.to_f64() + 0.5, x, y, w, h, tip_up), 1.0))
+        }
+    }
+}
+
+// --- текст ---
+
+fn text_size(font: u64, s: str) -> Size needs { Win, std.Unsafe } {
+    let dc = Win.create_compatible_dc(0)
+    let old = Win.select_object(dc, font)
+    let p = wide(s)
+    let size = Size { w: 0, h: 0 }
+    let _ = Win.text_extent(dc, p, utf16(s).len().to_i32(), mut size)
+    release(p)
+    let _ = Win.select_object(dc, old)
+    let _ = Win.delete_dc(dc)
+    size
+}
+
+pub fn text_width(font: u64, s: str) -> i32 needs { Win, std.Unsafe } { text_size(font, s).w }
+
+/// Пишет строку от точки x на базовой линии. Windows рисует белым по чёрному,
+/// и яркость становится прозрачностью нужного цвета.
+pub fn draw_text(c: Canvas, font: u64, x: i32, baseline: i32, s: str, rgb: u32, alpha: f64) needs { Win, std.Unsafe } {
+    let size = text_size(font, s)
+    if s.len() == 0 { return }
+    // запас по краям: хвосты букв выходят за измеренную ширину, а у точки табло она и вовсе нулевая
+    let side: i32 = 40
+    let up = std.num.min(baseline, size.h + 4)
+    let ink = new_canvas(size.w + side * 2, up + size.h / 2 + 4)
+    let old = Win.select_object(ink.dc, font)
+    let _ = Win.set_bk_mode(ink.dc, 1)
+    let _ = Win.set_text_align(ink.dc, 24) // y — это базовая линия
+    let _ = Win.set_text_color(ink.dc, 0x00FF_FFFF)
+    let p = wide(s)
+    let _ = Win.text_out(ink.dc, side, up, p, utf16(s).len().to_i32())
+    release(p)
+    let _ = Win.gdi_flush()
+    let strength: u32 = (alpha * 255.0 + 0.5).to_u32()
+    for iy in 0..ink.h {
+        for ix in 0..ink.w {
+            let light = (peek32(pixel_at(ink, ix, iy)) >> 8) & 255
+            if light > 0 { put(c, x - side + ix, baseline - up + iy, rgb, light * strength / 255) }
+        }
+    }
+    let _ = Win.select_object(ink.dc, old)
+    drop_canvas(ink)
+}

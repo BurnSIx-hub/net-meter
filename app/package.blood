@@ -1,0 +1,27 @@
+Package {
+    name: "netmeter"
+    version: "1.0.0"
+    entry: "netmeter.main"
+    ffi: Ffi {
+        symbols: [
+            "GetModuleFileNameW", "GetModuleHandleW", "GetTickCount64", "GetProcessHeap", "HeapAlloc",
+            "HeapFree", "FindResourceW", "LoadResource", "LockResource", "SizeofResource",
+            "AddFontMemResourceEx", "RemoveFontMemResourceEx", "RegCreateKeyExW", "RegSetValueExW", "RegQueryValueExW",
+            "RegDeleteValueW", "RegCloseKey", "GetIfTable2", "FreeMibTable", "RegisterClassExW",
+            "CreateWindowExW", "DestroyWindow", "DefWindowProcW", "FindWindowW", "GetMessageW",
+            "PeekMessageW", "SetCapture", "ReleaseCapture", "SetWindowLongPtrW", "LoadCursorW",
+            "AllowSetForegroundWindow", "MonitorFromPoint", "GetMonitorInfoW", "GetDpiForMonitor",
+            "DispatchMessageW", "RegisterWindowMessageW", "PostMessageW", "PostQuitMessage",
+            "SetTimer", "ShowWindow", "SetWindowPos", "UpdateLayeredWindow", "GetDC", "ReleaseDC",
+            "GetSystemMetrics", "SetProcessDpiAwarenessContext", "CreatePopupMenu", "AppendMenuW",
+            "TrackPopupMenu", "DestroyMenu", "SetForegroundWindow", "GetCursorPos",
+            "CreateIconIndirect", "DestroyIcon", "Shell_NotifyIconW", "CreateCompatibleDC", "DeleteDC",
+            "SelectObject", "DeleteObject", "CreateDIBSection", "CreateBitmap", "CreateFontW",
+            "TextOutW", "GetTextExtentPoint32W", "GetTextFaceW", "SetTextColor", "SetBkMode", "SetTextAlign",
+            "GdiFlush", "netmeter_wndproc",
+        ]
+        windows: Link {
+            libs: ["user32", "gdi32", "shell32", "advapi32", "shcore", "iphlpapi"]
+        }
+    }
+}

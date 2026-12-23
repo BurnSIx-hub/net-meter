@@ -1,0 +1,52 @@
+// Счётчики байтов только физических сетевых адаптеров: VPN и виртуальные не считаются дважды.
+namespace netmeter
+
+@derive(Copy)
+pub struct Counters {
+    rx: u64
+    tx: u64
+}
+
+pub struct Adapters {
+    byId: Map<u64, Counters>
+    total: Counters
+    names: str
+}
+
+// Смещения полей структуры Windows MIB_IF_ROW2.
+const ROW_SIZE: u64 = 1352
+const ALIAS_AT: u64 = 28
+const FLAGS_AT: u64 = 1152
+const OPER_STATUS_AT: u64 = 1156
+const IN_OCTETS_AT: u64 = 1208
+const OUT_OCTETS_AT: u64 = 1280
+
+pub fn read_adapters(with_names: bool) -> Adapters needs { Win, std.Unsafe } {
+    let byId: Map<u64, Counters> = Map.new()
+    let rx: u64 = 0
+    let tx: u64 = 0
+    let names: str = ""
+    let cell = alloc(8)
+    if Win.get_if_table(cell) == 0 {
+        let table = peek64(cell)
+        let count: u64 = peek32(table).to_u64()
+        for i in 0..count {
+            let row = table + 8 + i * ROW_SIZE
+            let flags = peek8(row + FLAGS_AT)
+            // бит 0 — «железный» адаптер, бит 1 — фильтр поверх другого; статус 1 — подключён
+            if (flags & 1) != 0 && (flags & 2) == 0 && peek32(row + OPER_STATUS_AT) == 1 {
+                let c = Counters { rx: peek64(row + IN_OCTETS_AT), tx: peek64(row + OUT_OCTETS_AT) }
+                rx += c.rx
+                tx += c.tx
+                if with_names {
+                    let name = from_wide(row + ALIAS_AT, 257)
+                    names.push("[$name]")
+                }
+                byId.insert(peek64(row), c)
+            }
+        }
+        Win.free_mib_table(table)
+    }
+    release(cell)
+    Adapters { byId: move byId, total: Counters { rx, tx }, names: move names }
+}

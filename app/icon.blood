@@ -1,0 +1,148 @@
+// Значок программы: буква N, у которой левая ножка — приём (вниз), правая — отдача (вверх).
+namespace netmeter
+
+const ICON_DOWN: u32 = 0x0057_E389
+const ICON_UP: u32 = 0x00FF_A63D
+
+fn blend_channel(a: u32, b: u32, t: f64, shift: u32) -> u32 {
+    let from = ((a >> shift) & 255).to_f64()
+    let to = ((b >> shift) & 255).to_f64()
+    ((from + (to - from) * t + 0.5).to_u32()) << shift
+}
+
+fn blend_color(a: u32, b: u32, t: f64) -> u32 {
+    blend_channel(a, b, t, 16) | blend_channel(a, b, t, 8) | blend_channel(a, b, t, 0)
+}
+
+/// Рисует значок в квадрате со стороной side. Координаты внутри — в клетке 64×64.
+pub fn draw_icon(c: Canvas, left: i32, top: i32, side: i32) needs { std.Unsafe } {
+    let unit = side.to_f64() / 64.0
+    // мелкому значку — жирнее линии и рисунок во весь размер
+    let small = side <= 24
+    let zoom: f64 = if small { 1.22 } else { 1.0 }
+    let thick: f64 = if small { 8.6 } else { 7.4 }
+    for py in 0..side {
+        for px in 0..side {
+            let x = (px.to_f64() + 0.5) / unit
+            let y = (py.to_f64() + 0.5) / unit
+            let at_x = left + px
+            let at_y = top + py
+            let plate = box_distance(x, y, 1.0, 1.0, 62.0, 62.0, 15.0)
+            put(c, at_x, at_y, blend_color(0x0026_3350, 0x000B_0E17, y / 64.0), cover(plate * unit, 1.0))
+            put(c, at_x, at_y, 0x00FF_FFFF, cover(((plate + 0.8).abs() - 0.8) * unit, 0.16 * (1.0 - y / 80.0)))
+
+            let gx = (x - 32.0) / zoom + 32.0
+            let gy = (y - 32.0) / zoom + 32.0
+            let legs = std.num.min(segment_distance(gx, gy, 20.0, 18.0, 20.0, 42.0), segment_distance(gx, gy, 44.0, 22.0, 44.0, 46.0))
+            let bar = std.num.min(legs, segment_distance(gx, gy, 20.0, 18.0, 44.0, 46.0)) - thick / 2.0
+            let heads = std.num.min(
+                arrow_distance(gx, gy, 9.5, 38.0, 21.0, 15.0, false),
+                arrow_distance(gx, gy, 33.5, 11.0, 21.0, 15.0, true),
+            )
+            let sign = std.num.min(bar, heads)
+            let color = blend_color(ICON_DOWN, ICON_UP, std.num.clamp((gx - 20.0) / 24.0, 0.0, 1.0))
+            put(c, at_x, at_y, color, cover(sign * zoom * unit, 1.0))
+        }
+    }
+}
+
+/// Цвет без умножения на прозрачность: так его хранят значки Windows.
+fn plain(c: u32) -> u32 {
+    let a = c >> 24
+    if a == 0 { return 0 }
+    let r = std.num.min(((c >> 16) & 255) * 255 / a, 255)
+    let g = std.num.min(((c >> 8) & 255) * 255 / a, 255)
+    let b = std.num.min((c & 255) * 255 / a, 255)
+    (a << 24) | (r << 16) | (g << 8) | b
+}
+
+pub fn make_icon(side: i32) -> u64 needs { Win, std.Unsafe } {
+    let c = new_canvas(side, side)
+    draw_icon(c, 0, 0, side)
+    for y in 0..side {
+        for x in 0..side {
+            let p = pixel_at(c, x, y)
+            poke32(p, plain(peek32(p)))
+        }
+    }
+    let mask = Win.create_bitmap(side, side, 1, 1, 0)
+    let info = alloc(32)
+    poke32(info, 1) // это значок, а не курсор
+    poke64(info + 16, mask)
+    poke64(info + 24, c.bitmap)
+    let icon = Win.create_icon_indirect(info)
+    release(info)
+    let _ = Win.delete_object(mask)
+    drop_canvas(c)
+    icon
+}
+
+fn push16(mut out: Vec<u8>, v: u32) {
+    out.push((v & 255).to_u8())
+    out.push(((v >> 8) & 255).to_u8())
+}
+
+fn push32(mut out: Vec<u8>, v: u32) {
+    push16(mut out, v & 0xFFFF)
+    push16(mut out, v >> 16)
+}
+
+const ICON_SIDES: [i32; 8] = [16, 20, 24, 32, 40, 48, 64, 256]
+
+/// Файл .ico со всеми размерами: его упаковщик вшивает в программу.
+pub fn icon_file() -> Vec<u8> needs { Win, std.Unsafe } {
+    let out: Vec<u8> = []
+    push16(mut out, 0)
+    push16(mut out, 1)
+    push16(mut out, 8)
+    let offset: u32 = 6 + 8 * 16
+    for side in ICON_SIDES {
+        let n = side.to_u32()
+        let bytes = 40 + n * n * 4 + (n + 31) / 32 * 4 * n
+        push16(mut out, (n & 255) | ((n & 255) << 8)) // 256 записывается нулём
+        push16(mut out, 0)
+        push16(mut out, 1)
+        push16(mut out, 32)
+        push32(mut out, bytes)
+        push32(mut out, offset)
+        offset += bytes
+    }
+    for side in ICON_SIDES {
+        let n = side.to_u32()
+        push32(mut out, 40)
+        push32(mut out, n)
+        push32(mut out, n * 2) // высота вместе с маской
+        push16(mut out, 1)
+        push16(mut out, 32)
+        for _ in 0..6u32 { push32(mut out, 0) }
+        let c = new_canvas(side, side)
+        draw_icon(c, 0, 0, side)
+        for row in 0..side {
+            for x in 0..side { push32(mut out, plain(peek32(pixel_at(c, x, side - 1 - row)))) }
+        }
+        for _ in 0..(n + 31) / 32 * n { push32(mut out, 0) }
+        drop_canvas(c)
+    }
+    move out
+}
+
+/// Картинка в файл .bmp — для проверки и для описания проекта.
+pub fn picture_file(c: Canvas) -> Vec<u8> needs { std.Unsafe } {
+    let out: Vec<u8> = []
+    let bytes = (c.w * c.h * 4).to_u32()
+    out.push(66)
+    out.push(77)
+    push32(mut out, 54 + bytes)
+    push32(mut out, 0)
+    push32(mut out, 54)
+    push32(mut out, 40)
+    push32(mut out, c.w.to_u32())
+    push32(mut out, c.h.to_u32())
+    push16(mut out, 1)
+    push16(mut out, 32)
+    for _ in 0..6u32 { push32(mut out, 0) }
+    for row in 0..c.h {
+        for x in 0..c.w { push32(mut out, peek32(pixel_at(c, x, c.h - 1 - row))) }
+    }
+    move out
+}
